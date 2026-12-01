@@ -39,6 +39,7 @@ from . import cuesheet
 from . import routing
 from . import screen
 from . import picturefeed
+from . import priority
 from . import videorecord
 from . import send as sendout
 from . import streamout
@@ -6967,7 +6968,7 @@ class DropDeckFrame(wx.Frame):
             secrets.store(self.board.stream_name or "", settings["password"],
                           host=settings["host"])
 
-        self.air_bus = streamout.AirBus(self.mixer.samplerate)
+        self.air_bus = streamout.AirBus(self.mixer.samplerate, cut=True)
         self._sync_air_taps()
 
         self.video_source = self._build_picture(settings)
@@ -7016,7 +7017,7 @@ class DropDeckFrame(wx.Frame):
         from . import recorder as recording
         if self.recording():
             return True
-        self.record_bus = streamout.AirBus(self.mixer.samplerate)
+        self.record_bus = streamout.AirBus(self.mixer.samplerate, cut=True)
         self._sync_air_taps()
         self.recorder = recording.Recorder(
             self.record_bus,
@@ -7073,7 +7074,7 @@ class DropDeckFrame(wx.Frame):
         # waiting to talk.
         self.feed().acquire(picturefeed.FOR_RECORDING,
                             ready_timeout=picturefeed.READY_SECONDS)
-        self.video_bus = streamout.AirBus(self.mixer.samplerate)
+        self.video_bus = streamout.AirBus(self.mixer.samplerate, cut=True)
         self.video_tap = videorecord.FrameTap()
         self._sync_air_taps()
         # video_width, not width. _picture_settings has never held a "width"
@@ -9912,6 +9913,7 @@ class DropDeckFrame(wx.Frame):
         # on raising it, from inside a timer, every quarter of a second. From
         # then on no pad was ever relabelled again.
         self._watch_program_sources()
+        self._sync_priority()
         now = {index for index in self.mixer.playing_slots()
                if 0 <= index < C.TOTAL_SLOTS}
         if now == self._playing:
@@ -9920,6 +9922,18 @@ class DropDeckFrame(wx.Frame):
             slot = self.board[index]
             self._button_for(slot).refresh(index in now)
         self._playing = now
+
+    def _sync_priority(self):
+        """Up one step while the show is going out anywhere. See priority.py.
+
+        On the refresh tick rather than at each start and stop, so there is
+        one place that decides and nothing can be left raised: a stream, a
+        recording of either kind, or the send.
+        """
+        try:
+            priority.for_live_show(self.going_anywhere())
+        except Exception:
+            errorlog.record_current()
 
     def _watch_program_sources(self):
         """Put a program source back on when its program starts again.

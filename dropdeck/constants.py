@@ -8,7 +8,7 @@ They are muscle memory and they are not up for redesign.
 from . import audiofile as _audiofile
 
 APP_NAME = "TG Drop Deck"
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.0.1"
 VENDOR = "TG Studios"
 TAGLINE = "An accessible soundboard for podcasts, radio and live shows."
 
@@ -1589,6 +1589,43 @@ RTMP_KEYFRAME_SECONDS = 2
 #: look at here; the p95 is the one that shows it.
 RTMP_CATCHUP_FRAMES = 2
 
+#: How much show may be waiting in the stream's bus before pictures give way
+#: to the sound, and how often a picture still goes while they do. Tony,
+#: 30 November 2026: with a game on screen the pictures cost more than the
+#: time they were paid for, the bus filled and the stream threw audio away
+#: every ten milliseconds. Small on purpose, because the picture is stamped
+#: when it is sent and the sound waiting is that much older, so this is also
+#: the most the picture may run ahead of the sound while the machine is
+#: overloaded. Two pictures a second at the least keeps the screen moving.
+#: See RtmpDestination._pump_video and tools/check_game_load.py.
+RTMP_SHED_SECONDS = 0.1
+RTMP_SHED_KEEP_SECONDS = 0.5
+
+#: Threads for the colour conversion before the encoder. Left to itself
+#: swscale takes one per processor and waits for the slowest, which on a
+#: machine a game is keeping busy is a long tail. Measured 30 November 2026
+#: at 1280x720 with twelve busy processes and Drop Deck above normal:
+#: automatic 1.5 ms median and 39.5 ms worst, two threads 3.9 and 8.0. x264
+#: keeps its own automatic count: capping it measured slower everywhere
+#: (6.0 ms median automatic, 8.8 at four, 14.8 at two, under the same load).
+VIDEO_CONVERT_THREADS = 2
+
+#: Pictures given way to the sound before the presenter is told, once a
+#: show: three seconds' worth at 30 fps, so a moment's hiccup says nothing.
+RTMP_BUSY_SAY_PICTURES = 90
+
+#: Below this share of the stream thread's time spent writing to the
+#: network, a stream that is behind is short of processor, not connection.
+STREAM_NETWORK_SHARE = 0.5
+
+#: The margin a PROGRAM's ring keeps, which is wider than a microphone's.
+#: A microphone's margin is delay in the presenter's own ears, so it is cut
+#: to 5 ms; a program's goes on air and is heard by nobody live, and a game
+#: keeps its capture thread waiting for longer than 5 ms. Jackson simulated
+#: the ring with one wake in a hundred 10 to 20 ms late: 36 splices and half
+#: a hole a minute at 5 ms, none at 30. A splice on game music is a tick.
+PROGRAM_RING_MARGIN_SECONDS = 0.03
+
 #: libx264, and NOT Windows' own Media Foundation encoder, which was the
 #: default until this was measured properly on 7 September 2026. Two findings,
 #: either of which would settle it:
@@ -1852,6 +1889,24 @@ SCREEN_STOP_TIMEOUT = 2.0
 #: Past this the last capture is a photograph rather than the screen, and the
 #: card takes over. The same rule and the same reason as CAMERA_STALE_SECONDS.
 SCREEN_STALE_SECONDS = 2.0
+
+#: The screen is grabbed as fast as the stream wants while anything on it
+#: moves, and at SCREEN_STILL_FPS once it has been still for
+#: SCREEN_STILL_AFTER seconds. Tony, 30 November 2026: "make sure all visuals
+#: are optimized on screen depending on what's in view." A grab is not free
+#: for anybody: Tiffany measured the desktop compositor's share of the
+#: graphics chip going from 13.8 to 21.8 per cent while it ran, and
+#: Hearthstone's own share falling from 40.2 to 34.5, on a laptop where the
+#: processor and the graphics share one power budget. A still screen grabbed
+#: thirty times a second is thirty copies of one picture. Still means the
+#: mean change on a 1 in SCREEN_MOTION_STEP grid is under SCREEN_STILL_LEVELS
+#: grey levels: she measured a desktop at rest at 0.03 to 0.25. Nothing is
+#: frozen: a change on a still screen is on air within a tenth of a second,
+#: and the first moving grab puts the full rate straight back.
+SCREEN_STILL_LEVELS = 0.35
+SCREEN_STILL_AFTER = 1.0
+SCREEN_STILL_FPS = 10
+SCREEN_MOTION_STEP = 16
 
 #: How many refusals in a row before it is called a failure rather than a
 #: blink. Windows can refuse a single blit while a screen is switching mode

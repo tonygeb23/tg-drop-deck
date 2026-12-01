@@ -32,7 +32,7 @@ import time
 import numpy as np
 
 from . import constants as C
-from .picture import PictureSource, _letterbox
+from .picture import PictureSource, _letterbox, solid
 
 try:
     import av
@@ -330,9 +330,10 @@ class CameraSource(PictureSource):
             key = (width, height, id(source))
             if key == self._scaled_key and self._scaled is not None:
                 return self._scaled
-            canvas = np.empty((height, width, 3), dtype=np.uint8)
-            canvas[:, :] = np.asarray(self.bars, dtype=np.uint8)
-            canvas = _letterbox(source, canvas)
+            if source.shape[:2] == (height, width):
+                canvas = source
+            else:
+                canvas = _letterbox(source, solid(height, width, self.bars))
             self._scaled = canvas
             self._scaled_key = key
             return canvas

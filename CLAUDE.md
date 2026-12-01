@@ -715,6 +715,63 @@ And specific to this one:
   1280 the same screen reads perfectly. Side by side needs a 1920 wide
   stream, where each half is 960 and the text survives. Do not "improve" this
   into a 50/50 split at 720p.
+- **The sound comes first, and a picture is what gives way.** Tony,
+  30 November 2026: a YouTube stream crackled from the moment Hearthstone
+  was on air and on screen. `tools/check_game_load.py` runs the whole live
+  path at real time with real program captures, the real screen and the real
+  encoder publishing to the mock server, plus busy processes standing in for
+  a match. On 4.0.0 with six of them: each picture cost 41 ms against a
+  33 ms budget, the bus filled, and **775 blocks were dropped in 25 s**;
+  with twelve, 1591. A full bus overwrote its oldest audio on every write,
+  so the encoder read a splice every ten milliseconds: that is the crackle.
+  Three costs, each measured, none of them the encoder (x264 was 3 to 6 ms):
+  **`canvas[:, :] = (r, g, b)` is the slowest fill numpy has**, 11.5 ms at
+  720p and 23 under load, because its inner run is three bytes; `solid()` and
+  `paint()` fill a row and copy it down, 1.0 ms, the same bytes, and the
+  screen skips the fill entirely when the capture is the frame. **A
+  `VideoFrame.reformat` builds a new swscale context every frame**, 15.4 ms;
+  one `VideoReformatter` kept per broadcast is 3.8, same BT.709 numbers.
+  And **while more than `RTMP_SHED_SECONDS` of show is waiting, pictures are
+  left out** (`_pump_video`, and the same in `videorecord`), the counter
+  moves so sync holds, a picture still goes every `RTMP_SHED_KEEP_SECONDS`,
+  and a keyframe that is due is never left out. After all three, twelve busy
+  processes: 13.7 ms a picture, **no drops, full frame rate**. The stream
+  and recorder buses are `AirBus(cut=True)`: full, they lose half of
+  themselves once and fade back in, rather than splicing every write. The
+  send and the monitor keep the old overflow, because their reader is a
+  sound card. `priority.py` puts the process at above normal while
+  `going_anywhere()`, only from normal and only back if still there, holds
+  Windows' timer at 1 ms for the same span (Python's lock hand over is a
+  timed wait, and at the usual 15.6 ms tick a 5 ms wait is 15.6: Jackson
+  measured 10 ms threads woken 31 ms late on average, 10.3 at 1 ms; the
+  switch interval alone changed nothing), and the program captures ask for
+  MMCSS Pro Audio: measured, room misses 13 to 3 and the worst late
+  callback 112 ms to 26. Above normal reaches swscale's own threads too, so
+  the converter is held to `VIDEO_CONVERT_THREADS` (two): automatic was
+  1.5 ms median but 39.5 worst under load, two is 3.9 and 8.0. **x264 keeps
+  its automatic count**: capped it was slower at every load. `h264_amf`
+  measured 3 ms median with 180 to 240 ms stalls, so it is not the default.
+  A program's ring keeps `PROGRAM_RING_MARGIN_SECONDS` (30 ms), not a
+  microphone's 5, because nobody hears it live and a game keeps its capture
+  thread waiting. "Behind" now says the computer or the connection, by the
+  share of time spent writing to the network (`_behind_sentence`), and
+  pictures giving way is said once a show; losing audio is said once per
+  episode, again after a quiet minute, not once a session. The screen is
+  grabbed by what is in view (`screen.pace`): the stream's rate while it
+  moves, `SCREEN_STILL_FPS` once still for a second (measured 30 to 9.2
+  grabs a second on a still desktop), because every grab costs the game
+  graphics time on a shared power budget. `tests/test_4_0_1.py`.
+  **Measured by Tiffany and NOT done, because the above leaves twice the
+  headroom:** keeping BGRA from capture to encoder (pass 19.8 to 9.7 ms,
+  seven files, a red and blue swap risk), `h264_amf` for moving pictures
+  (0.8 of a core less, softer text, needs `usage=lowlatency rc=cbr
+  filler_data=1 bf=0` and its BT.709 tag fixed by `h264_metadata`), the
+  picture on its own thread, and DXGI duplication. Dropping `CAPTUREBLT`
+  speeds the blit 39 to 27 ms under a game, after a layered window test.
+  **Run check_game_load before and after any change to the picture path**,
+  at the real size (1280x720, `--picture split`) and with the game open: a
+  still card, an idle machine, or `check_switching.py`'s 640x360 prove
+  nothing here.
 - **Nothing goes between a keypress and a sound.** No confirmation, no
   animation, no lazy decode on the hot path. Short sounds are decoded into
   memory at assignment time precisely so the key is instant.
@@ -989,6 +1046,9 @@ tools/
   check_keyboard.py  real keystrokes into the real window. Run it by hand
   check_switching.py a real time broadcast that changes picture, then decodes
                      what arrived. The counterpart to check_stream_quality
+  check_game_load.py the whole live path at real time with a game running:
+                     program captures, screen, encoder, busy processes.
+                     Counts clicks, room misses and bus drops. Silent
   check_send.py      a real send into a real virtual cable, recorded off the
                      other end and counted for gaps. The only check that can
                      prove the thing 3.6.0 was built to fix

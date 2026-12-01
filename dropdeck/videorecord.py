@@ -247,6 +247,11 @@ class VideoRecorder:
         self._resampler = None
         self._last_frame = None
         self._last_seq = 0
+        #: One colour converter per recording. See _emit_one.
+        self._reformatter = None
+        #: The picture counter at the last picture actually written, so
+        #: pictures giving way to the sound never freeze the file outright.
+        self._last_emitted = None
         #: The audio stream's own sample counter, at the ENCODER's rate.
         #: Separate from frames_written, which counts what came off the bus
         #: at the bus's rate, because the two can differ.
@@ -627,7 +632,19 @@ class VideoRecorder:
             skipped = (due - self.frames_sent) - room
             self.dropped_pictures += skipped
             self.frames_sent += skipped
+        if (self.frames_sent < due and waiting > C.RTMP_SHED_SECONDS
+                and self._last_emitted is not None
+                and (due - self._last_emitted)
+                < C.RTMP_SHED_KEEP_SECONDS * self.fps):
+            # The sound first, as in RtmpDestination._pump_video: while show
+            # is waiting these pictures are skipped and counted, the
+            # timeline moves, and the file keeps every sample. A picture
+            # still goes at least every C.RTMP_SHED_KEEP_SECONDS.
+            self.dropped_pictures += due - self.frames_sent
+            self.frames_sent = due
+            return
         while self.frames_sent < due and not self._stop.is_set():
+            self._last_emitted = self.frames_sent
             self._emit_one()
 
     def _emit_one(self):
@@ -653,9 +670,14 @@ class VideoRecorder:
         frame = av.VideoFrame.from_ndarray(picture, format="rgb24")
         # dst_colorspace is not optional here either. Without it swscale
         # converts with the BT.601 matrix and the file goes out with standard
-        # definition colour weights on a high definition picture.
-        frame = frame.reformat(format="yuv420p",
-                               dst_colorspace=C.RTMP_COLOURSPACE)
+        # definition colour weights on a high definition picture. And one
+        # converter kept for the recording, not one built per frame: 3.8 ms
+        # a frame against 15.4 at 720p. See RtmpDestination._reformatter.
+        if self._reformatter is None:
+            self._reformatter = av.video.reformatter.VideoReformatter()
+        frame = self._reformatter.reformat(
+            frame, format="yuv420p", dst_colorspace=C.RTMP_COLOURSPACE,
+            threads=C.VIDEO_CONVERT_THREADS)
         # The whole reason this is not RtmpDestination's line: pts counts
         # FRAMES at a time base of 1/fps, so the file is constant frame rate.
         # Milliseconds at 1/1000 gave 33.312, 33.313 and 33.375 ms intervals.

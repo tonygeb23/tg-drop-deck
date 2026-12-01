@@ -56,7 +56,7 @@ from ctypes import wintypes
 import numpy as np
 
 from . import constants as C
-from .picture import PictureSource, _letterbox
+from .picture import PictureSource, _letterbox, paint, solid
 
 try:
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -228,6 +228,25 @@ class _Grabber:
         self._bitmap = self._memory = self._desktop = None
 
 
+def change(before, after):
+    """Mean difference between two small grids of the screen, grey levels."""
+    if before.shape != after.shape:
+        return 255.0
+    return float(np.abs(after.astype(np.int16) - before).mean())
+
+
+def pace(still_since, now, fps):
+    """Seconds until the next grab: the stream's rate, or the still rate.
+
+    `still_since` is when the screen stopped changing, or None while it is
+    moving. Never slower than C.SCREEN_STILL_FPS, never faster than `fps`.
+    """
+    fps = max(1, int(fps or C.RTMP_FPS))
+    if still_since is not None and now - still_since >= C.SCREEN_STILL_AFTER:
+        return 1.0 / float(min(fps, C.SCREEN_STILL_FPS))
+    return 1.0 / float(fps)
+
+
 # ---------------------------------------------------------------------------
 # The source
 # ---------------------------------------------------------------------------
@@ -252,6 +271,9 @@ class ScreenSource(PictureSource):
         self.frames_read = 0
         self.width = 0
         self.height = 0
+        #: Whether the screen has been still long enough to be grabbed at
+        #: the slower rate. See pace().
+        self.still = False
 
         self._thread = None
         self._stop = threading.Event()
@@ -299,6 +321,8 @@ class ScreenSource(PictureSource):
             self.width, self.height = source_w, source_h
             interval = 1.0 / float(max(1, self.want_fps))
             blank = 0
+            previous = None
+            still_since = None
             while not self._stop.is_set():
                 started = time.monotonic()
                 # RE-READ THE RECTANGLE. It used to be measured once, before
@@ -338,6 +362,19 @@ class ScreenSource(PictureSource):
                         self._scaled_key = None
                     self.frames_read += 1
                     self._ready.set()
+                    # What is in view decides how often to look again. See
+                    # C.SCREEN_STILL_FPS.
+                    step = C.SCREEN_MOTION_STEP
+                    small = picture[::step, ::step]
+                    moved = previous is None or change(previous, small)                         > C.SCREEN_STILL_LEVELS
+                    previous = small
+                    now = time.monotonic()
+                    if moved:
+                        still_since = None
+                    elif still_since is None:
+                        still_since = now
+                    interval = pace(still_since, now, self.want_fps)
+                    self.still = interval > 1.0 / float(max(1, self.want_fps))
                 # The blit is already paced by the compositor, so this only
                 # gives time back when the screen is handing frames over
                 # faster than the stream needs them.
@@ -387,9 +424,15 @@ class ScreenSource(PictureSource):
             key = (width, height, id(source))
             if key == self._scaled_key and self._scaled is not None:
                 return self._scaled
-            canvas = np.empty((height, width, 3), dtype=np.uint8)
-            canvas[:, :] = np.asarray(self.bars, dtype=np.uint8)
-            canvas = _letterbox(source, canvas)
+            if source.shape[:2] == (height, width):
+                # The capture IS the frame, which on a 16:9 screen it always
+                # is, because _run scales it on the GDI side. Nothing to fill
+                # and nothing to move: the capture is a fresh array every
+                # time and nothing downstream writes into what it is given
+                # (Overlay.draw_on and SplitSource both copy first).
+                canvas = source
+            else:
+                canvas = _letterbox(source, solid(height, width, self.bars))
             self._scaled = canvas
             self._scaled_key = key
             return canvas
@@ -492,9 +535,8 @@ class SplitSource(PictureSource):
         # be given the camera painted into it for ever.
         canvas = canvas.copy()
         edge = C.SPLIT_INSET_BORDER
-        canvas[max(0, top - edge):top + box_h + edge,
-               max(0, left - edge):left + box_w + edge] = np.asarray(
-                   self.edge, dtype=np.uint8)
+        paint(canvas[max(0, top - edge):top + box_h + edge,
+                     max(0, left - edge):left + box_w + edge], self.edge)
         canvas[top:top + box_h, left:left + box_w] = picture
         return canvas
 

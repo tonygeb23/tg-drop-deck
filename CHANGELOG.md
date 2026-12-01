@@ -1,5 +1,37 @@
 # Changelog
 
+## 4.0.1 for Windows, 30 November 2026
+
+### A game on screen no longer makes your stream crackle
+
+- **Streaming with a game on screen kept the sound clean.** With a busy game
+  showing and its sound on air, the picture took longer to prepare than the
+  show could wait, and from then on the stream threw sound away many times a
+  second, which listeners heard as crackle. Preparing each picture now costs
+  about a third of what it did, and when the computer is too busy for every
+  picture, Drop Deck sends fewer pictures for a moment rather than lose any
+  sound. Measured with a game open and the computer kept busy on purpose:
+  1,591 drops in 25 seconds before, none after, at the full frame rate.
+- **Drop Deck asks Windows for a little more of the computer while you are
+  live**, streaming, recording or sending, and gives it back when you stop.
+  A priority you set yourself in Task Manager is left alone.
+- **If the connection itself cannot keep up**, the stream now loses one
+  clean moment and says so, instead of chopping the sound into pieces.
+- **When the stream falls behind, Drop Deck says why.** It always told you
+  a lower bitrate would fix it, which is the fix for a slow connection and
+  no help when the computer is the busy one. It now says which, and says
+  once if it is sending fewer pictures to keep the sound clean.
+- **Program sources hold a little more in reserve**, so a game that keeps
+  the computer busy no longer puts small ticks in its own sound on air.
+- **Your screen is read as often as it changes.** While something on it
+  moves it is read thirty times a second; once it has been still for a
+  second, ten, which leaves a game more of the graphics chip. A change on a
+  still screen still shows within a tenth of a second.
+- **The stream is losing audio is said again** if it happens again later
+  in the show, rather than only the first time.
+- **Recordings with a picture** get the same care: quicker pictures, and
+  pictures give way before sound is ever lost.
+
 ## 4.0.0 for Windows, 25 November 2026
 
 A major release of Drop Deck for Windows. Your board, your sounds and your

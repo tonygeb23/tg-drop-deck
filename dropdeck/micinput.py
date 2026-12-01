@@ -274,9 +274,14 @@ class _Ring:
     running in every callback for a correction that is this rare.
     """
 
-    def __init__(self, frames=None, rate=None):
+    def __init__(self, frames=None, rate=None, margin=None):
         self.buf = np.zeros((frames or C.MIC_RING_FRAMES, CHANNELS),
                             dtype=np.float32)
+        #: The fill kept after the leanest read, in seconds. A microphone's
+        #: is C.RING_MARGIN_SECONDS; a program's is wider, see
+        #: C.PROGRAM_RING_MARGIN_SECONDS.
+        self.margin_seconds = float(C.RING_MARGIN_SECONDS if margin is None
+                                    else margin)
         #: The rate the ring is READ at, which is what turns the seconds
         #: below into frames. Kept in step by whoever owns the ring.
         self.rate = int(rate or C.DEFAULT_SAMPLERATE)
@@ -356,7 +361,7 @@ class _Ring:
         out = np.zeros((frames, CHANNELS), dtype=np.float32)
         if frames <= 0:
             return out
-        margin = self._frames(C.RING_MARGIN_SECONDS) + self._extra
+        margin = self._frames(self.margin_seconds) + self._extra
         splice = min(self._frames(C.RING_SPLICE_SECONDS), frames // 2)
         if not self.primed:
             # One read, one write and the margin. Less, and the first window
@@ -492,7 +497,7 @@ class _Ring:
         """
         fix, self._fix = self._fix, 0
         search = self._frames(C.RING_SEARCH_SECONDS)
-        margin = self._frames(C.RING_MARGIN_SECONDS) + self._extra
+        margin = self._frames(self.margin_seconds) + self._extra
         head = self._peek(0, splice)
         want = abs(fix)
         least = max(1, want // 2, want - search)

@@ -114,9 +114,20 @@ class AirBus:
     the microphone does and for the same reason.
     """
 
-    def __init__(self, samplerate, seconds=None):
+    def __init__(self, samplerate, seconds=None, cut=False):
         self.samplerate = int(samplerate)
         self.frames = int(self.samplerate * (seconds or C.AIR_RING_SECONDS))
+        #: What a full ring does with a write. Without `cut` the write
+        #: overwrites the oldest audio, write by write, so a reader that has
+        #: fallen behind reads a splice every ten milliseconds, which is
+        #: crackle and was the sound of Tony's stream on 30 November 2026.
+        #: With `cut`, a full ring throws away half of itself ONCE, oldest
+        #: first, and fades the next read in: one clean gap the presenter
+        #: is told about, instead of a hundred a second. For the stream and
+        #: the recorders, whose reader is an encoder; the send and the
+        #: monitor keep the old way, because their reader is a sound card.
+        self.cut = bool(cut)
+        self.cuts = 0
         self._lock = threading.Lock()
         self._rings = {}
         #: One per card that is not already at the bus rate, kept because
@@ -163,6 +174,12 @@ class AirBus:
                 ring["filled"] = self.frames
                 self.dropped += 1
                 return
+            if self.cut and ring["filled"] + n > self.frames:
+                # Half of it, oldest first, in one go. See __init__.
+                ring["filled"] = max(0, self.frames // 2 - n)
+                ring["fade_in"] = True
+                self.dropped += 1
+                self.cuts += 1
             end = ring["write"] + n
             if end <= self.frames:
                 buf[ring["write"]:end] = block
@@ -253,7 +270,19 @@ class AirBus:
                 start = (ring["write"] - ring["filled"]) % self.frames
                 end = start + have
                 buf = ring["buf"]
-                if end <= self.frames:
+                if ring.get("fade_in"):
+                    # The first read after a cut comes up from silence, so
+                    # the gap is a gap and not a click.
+                    piece = (buf[start:end].copy() if end <= self.frames
+                             else np.concatenate(
+                                 (buf[start:], buf[:end - self.frames])))
+                    fade = min(have, max(1, int(self.samplerate
+                                                * C.RING_SPLICE_SECONDS)))
+                    piece[:fade] *= np.linspace(
+                        0.0, 1.0, fade, dtype=np.float32)[:, None]
+                    out[:have] += piece
+                    ring["fade_in"] = False
+                elif end <= self.frames:
                     out[:have] += buf[start:end]
                 else:
                     first = self.frames - start
@@ -1084,6 +1113,23 @@ class RtmpDestination(Destination):
         self._frames_sent = 0
         self._pending = np.zeros((0, CHANNELS), dtype=np.float32)
         self.bytes_sent = 0
+        #: One colour converter for the whole broadcast. `frame.reformat`
+        #: makes a new one for every frame, and building it is most of the
+        #: cost: measured 30 November 2026 at 1280x720, 15.4 ms a frame that
+        #: way and 3.8 ms with one kept, the same Y for white, red and blue.
+        self._reformatter = None
+        #: Seconds of show waiting in the bus, told by `Streamer._pump`
+        #: before every feed. See `_pump_video`.
+        self.behind = 0.0
+        #: Pictures left out so the sound could keep up, for a report.
+        self.pictures_shed = 0
+        self._last_key_ms = None
+        self._last_sent_ms = None
+        #: Time spent in feed() and, inside it, writing to the network.
+        #: Together they say whether a stream that cannot keep up is short
+        #: of processor or short of connection, which have different fixes.
+        self.work_seconds = 0.0
+        self.mux_seconds = 0.0
 
     # ------------------------------------------------------------------ url --
     def url(self):
@@ -1297,6 +1343,13 @@ class RtmpDestination(Destination):
         """Audio in. Video is pulled to match, so this drives both."""
         if self._container is None:
             return
+        began = time.perf_counter()
+        try:
+            self._feed(block)
+        finally:
+            self.work_seconds += time.perf_counter() - began
+
+    def _feed(self, block):
         if len(self._pending):
             block = np.concatenate((self._pending, block))
         n = self.frame_size
@@ -1348,6 +1401,20 @@ class RtmpDestination(Destination):
         due = int(self.audio_seconds * self.fps)
         earned = int(audio_seconds * self.fps) + 1
         due = min(due, self._frames_sent + max(C.RTMP_CATCHUP_FRAMES, earned))
+        if self._frames_sent < due and self._shedding():
+            # THE SOUND COMES FIRST. Tony, 30 November 2026: a game on
+            # screen made every picture dearer and the machine busier, the
+            # pictures took longer than the sound they were paid for, the
+            # bus filled and from then on the stream threw audio away every
+            # ten milliseconds: "super crackly". A picture left out is a
+            # frame held a moment longer, which nobody hears. So while show
+            # is waiting, these pictures are skipped, the counter moves so
+            # the timeline stays right, and the sound catches up. The frame
+            # rate falls to what the machine can afford and comes back by
+            # itself. Measured with tools/check_game_load.py.
+            self.pictures_shed += due - self._frames_sent
+            self._frames_sent = due
+            return
         while self._frames_sent < due:
             picture = self._picture()
             if picture is None:
@@ -1368,13 +1435,50 @@ class RtmpDestination(Destination):
             # is what every player assumes for anything 720p or larger, wants
             # 63 and 32. The picture was going out with standard definition
             # colour weights and no tag to warn anybody.
-            frame = frame.reformat(format="yuv420p",
-                                   dst_colorspace=C.RTMP_COLOURSPACE)
-            frame.pts = int(round(self._frames_sent * 1000.0 / self.fps))
+            if self._reformatter is None:
+                self._reformatter = av.video.reformatter.VideoReformatter()
+            frame = self._reformatter.reformat(
+                frame, format="yuv420p", dst_colorspace=C.RTMP_COLOURSPACE,
+                threads=C.VIDEO_CONVERT_THREADS)
+            stamp = int(round(self._frames_sent * 1000.0 / self.fps))
+            frame.pts = stamp
             frame.time_base = fractions.Fraction(1, 1000)
             self._frames_sent += 1
+            # Keyframes by the CLOCK. The encoder counts a keyframe every so
+            # many pictures it is given, so with pictures left out they
+            # would drift further apart than the four seconds a platform
+            # takes. Only ever when the interval has really passed, which on
+            # an ordinary show is the very picture x264 was making a
+            # keyframe of anyway.
+            interval = C.RTMP_KEYFRAME_SECONDS * 1000
+            if (self._last_key_ms is not None
+                    and stamp - self._last_key_ms >= interval):
+                frame.pict_type = av.video.frame.PictureType.I
+            self._last_sent_ms = stamp
             for packet in self._video.encode(frame):
+                if packet.is_keyframe:
+                    self._last_key_ms = stamp
                 self._mux(packet)
+
+    def _shedding(self):
+        """Whether these pictures should give way to the sound.
+
+        While more than C.RTMP_SHED_SECONDS of show is waiting, yes, except
+        that a picture still goes at least every C.RTMP_SHED_KEEP_SECONDS so
+        the screen keeps moving rather than freezing.
+        """
+        if self.behind <= C.RTMP_SHED_SECONDS:
+            return False
+        last = self._last_sent_ms
+        now = self._frames_sent * 1000.0 / max(1, self.fps)
+        if last is None or now - last >= C.RTMP_SHED_KEEP_SECONDS * 1000:
+            return False
+        # A keyframe that is due is never left out, or it would wait for the
+        # next kept picture and a platform would see the gap widen.
+        key = self._last_key_ms
+        if key is not None and now - key >= C.RTMP_KEYFRAME_SECONDS * 1000:
+            return False
+        return True
 
     def set_overlay(self, overlay_):
         """Change what is on top of the picture, mid stream.
@@ -1448,6 +1552,7 @@ class RtmpDestination(Destination):
         # of what is handed to the muxer is close enough, and what it is for
         # is proving the stream is alive rather than billing anybody.
         self.bytes_sent += packet.size or 0
+        began = time.perf_counter()
         try:
             self._container.mux(packet)
         except Exception as exc:
@@ -1458,6 +1563,8 @@ class RtmpDestination(Destination):
             # then reads out.
             raise SinkError("the connection dropped. %s"
                             % _explain_rtmp(exc, self.settings)) from exc
+        finally:
+            self.mux_seconds += time.perf_counter() - began
 
     # ------------------------------------------------------------- the rest --
     def send_metadata(self, title):
@@ -1847,7 +1954,11 @@ class Streamer:
         #: How far behind the encoder is, in seconds of audio waiting.
         self.backlog = 0.0
         self._worried_at = 0.0
+        self._worry_from = (0.0, 0.0)
         self._said_dropping = False
+        self._dropped_told = 0
+        self._dropped_told_at = 0.0
+        self._said_busy = False
         #: When the pump last got all the way round. A WATCHDOG reads this,
         #: because the pump cannot report on itself while it is stuck.
         #:
@@ -2111,6 +2222,8 @@ class Streamer:
             self.error = ""
             self.started_at = time.monotonic()
             self.bus.reset()
+            # The bus counts from nothing again, so must the telling.
+            self._dropped_told = 0
             self._set_state(ON_AIR, self._describe())
             self._start_watchdog()
             try:
@@ -2196,21 +2309,64 @@ class Streamer:
         waiting = self.bus.available() / float(self.bus.samplerate)
         self.backlog = waiting
         now = time.monotonic()
+        destination = self._destination
         if waiting > C.STREAM_BEHIND_SECONDS:
             if not self._worried_at:
                 self._worried_at = now
+                self._worry_from = self._spent(destination)
             elif now - self._worried_at > C.STREAM_BEHIND_FOR:
                 self._worried_at = now + C.STREAM_BEHIND_AGAIN
-                self.on_trouble(
-                    "The connection is not keeping up. Listeners are %d "
-                    "seconds behind. A lower bitrate would fix it"
-                    % int(waiting))
+                self.on_trouble(self._behind_sentence(destination, waiting))
         else:
             self._worried_at = 0.0
-        if self.bus.dropped and not self._said_dropping:
+        # Said once a show. Pictures giving way is the app doing its job, so
+        # it is a sentence about the picture, never about the sound.
+        shed = getattr(destination, "pictures_shed", 0) or 0
+        if shed >= C.RTMP_BUSY_SAY_PICTURES and not self._said_busy:
+            self._said_busy = True
+            self.on_trouble("The computer is busy, so fewer pictures are "
+                            "going out to keep the sound clean")
+        # Said again if it starts again after a minute without, rather than
+        # once a session: a blip at the top of the show used to use the
+        # sentence up, and a real overflow later went unsaid (Tiffany).
+        dropped = self.bus.dropped
+        if dropped > self._dropped_told and (
+                not self._said_dropping
+                or now - self._dropped_told_at > C.STREAM_BEHIND_AGAIN):
             self._said_dropping = True
+            self._dropped_told_at = now
             self.on_trouble("The stream is losing audio. Listeners are "
                             "hearing gaps")
+        if dropped > self._dropped_told:
+            # Every drop moves the minute on, so a run of them is one
+            # sentence and the next is a minute after they stop.
+            self._dropped_told = dropped
+            self._dropped_told_at = now
+
+    @staticmethod
+    def _spent(destination):
+        return (getattr(destination, "work_seconds", 0.0) or 0.0,
+                getattr(destination, "mux_seconds", 0.0) or 0.0)
+
+    def _behind_sentence(self, destination, waiting):
+        """Behind, and WHY: the network, or the computer.
+
+        It always said "a lower bitrate would fix it", which is the fix for
+        a slow connection and no help at all when a game has the processor:
+        Tony's stream of 30 November 2026 was the second kind. Time spent
+        writing to the network against time spent in feed() since the worry
+        began tells them apart.
+        """
+        work, mux = self._spent(destination)
+        work -= self._worry_from[0]
+        mux -= self._worry_from[1]
+        if work > 0 and mux / work < C.STREAM_NETWORK_SHARE:
+            return ("The computer is too busy to keep up. Listeners are %d "
+                    "seconds behind. Closing other programs would help"
+                    % int(waiting))
+        return ("The connection is not keeping up. Listeners are %d "
+                "seconds behind. A lower bitrate would fix it"
+                % int(waiting))
 
     def _start_watchdog(self):
         """Watch the pump from outside, because it cannot watch itself."""
@@ -2279,6 +2435,14 @@ class Streamer:
             block = on_air_sound(self.processor, self.bus.read(chunk))
             block = self._resampler.feed(block)
             if len(block):
+                # What is still waiting after this read. A destination with
+                # pictures uses it to put the sound first; see
+                # RtmpDestination._pump_video.
+                try:
+                    self._destination.behind = (self.bus.available()
+                                                / float(self.bus.samplerate))
+                except Exception:
+                    pass
                 self._destination.feed(block)
             self._push_title()
             self._beat = time.monotonic()

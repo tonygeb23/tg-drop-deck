@@ -50,6 +50,7 @@ import threading
 import numpy as np
 
 from . import constants as C
+from . import priority
 from .micinput import CHANNELS, _Ring
 
 ole32 = ctypes.WinDLL("ole32.dll")
@@ -187,8 +188,14 @@ class ProcessCapture:
         self._lock = threading.Lock()
         # Read at the output's rate, which is what their fill targets are
         # measured in. See micinput._Ring.
-        self._monitor = _Ring(rate=self.output_rate)
-        self._air = _Ring(rate=self.output_rate)
+        # And with a program's margin, not a microphone's: nobody hears a
+        # program live through this, and a game keeps the capture thread
+        # waiting longer than a microphone's 5 ms allows. See
+        # C.PROGRAM_RING_MARGIN_SECONDS.
+        self._monitor = _Ring(rate=self.output_rate,
+                              margin=C.PROGRAM_RING_MARGIN_SECONDS)
+        self._air = _Ring(rate=self.output_rate,
+                          margin=C.PROGRAM_RING_MARGIN_SECONDS)
         self._stop = threading.Event()
         self._thread = None
         self._running = False
@@ -294,6 +301,10 @@ class ProcessCapture:
         client = service = operation = None
         event = None
         keep = []                    # the callbacks, so nothing is collected
+        # The same class PortAudio gives every sound card callback here. A
+        # game on the same processors kept this thread waiting otherwise,
+        # and a capture that waits is a click on air. See priority.py.
+        boost = priority.audio_thread()
         try:
             ole32.CoInitializeEx(None, 0)            # MULTITHREADED
             fired = threading.Event()
@@ -401,6 +412,7 @@ class ProcessCapture:
             _release(service)
             _release(client)
             _release(operation)
+            priority.release_audio_thread(boost)
 
     def _pump(self, service, event):
         """Take what the program has played and put it in the rings.
