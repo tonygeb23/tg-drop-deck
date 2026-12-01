@@ -43,7 +43,13 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tools"))
-os.environ.setdefault("APPDATA", tempfile.mkdtemp(prefix="dd-gameload-"))
+# Throwaway settings folders, made once. `setdefault` would do nothing on
+# Windows, where APPDATA is always set, and the busy processes re-import this
+# file, so the folder is handed down rather than made again in each of them.
+if not os.environ.get("DD_GAMELOAD_TMP"):
+    os.environ["DD_GAMELOAD_TMP"] = tempfile.mkdtemp(prefix="dd-gameload-")
+os.environ["APPDATA"] = os.environ["DD_GAMELOAD_TMP"]
+os.environ["TGDROPDECK_DATA"] = os.environ["DD_GAMELOAD_TMP"]
 
 import numpy as np
 
