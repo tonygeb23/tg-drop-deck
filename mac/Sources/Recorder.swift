@@ -59,6 +59,8 @@ final class Recorder {
     private var stopping = false
     private let lock = NSLock()
     private var rate: Double = C.defaultSampleRate
+    /// The on air sound, this recording's own. See OnAirSound.swift.
+    private var onAir: ProgramChain?
 
     var elapsed: Double { rate > 0 ? Double(framesWritten) / rate : 0 }
 
@@ -199,8 +201,10 @@ final class Recorder {
             }
         }
 
-        let bus = AirBus(sampleRate: rate)
+        let bus = AirBus(sampleRate: rate, cut: true)
         self.bus = bus
+        onAir = ProgramChain(samplerate: rate,
+                             maxFrames: max(256, Int(rate * C.streamChunkSeconds)))
         self.taps = taps
         failed = false
         taps.add(bus)
@@ -325,7 +329,7 @@ final class Recorder {
     /// For the self test: a recording in progress, as far as the bus and the
     /// taps can tell, with nothing written anywhere.
     func pretendRecording(taps: Taps, rate: Double, path: String) {
-        let bus = AirBus(sampleRate: rate)
+        let bus = AirBus(sampleRate: rate, cut: true)
         self.bus = bus
         self.taps = taps
         self.path = path
@@ -366,6 +370,7 @@ final class Recorder {
         }
         interleaved.withUnsafeMutableBufferPointer { raw in
             bus.read(frames: frames, into: raw.baseAddress!)
+            onAir?.process(raw.baseAddress!, frames: frames)
             buffer.frameLength = AVAudioFrameCount(frames)
             guard let channels = buffer.floatChannelData else { return }
             for i in 0..<frames {

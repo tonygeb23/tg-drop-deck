@@ -21,6 +21,7 @@ extension SelfTest {
         testRecorder()
         testHotkeys()
         testAirBoard()
+        runOnAirChecks()
     }
 
     // ------------------------------------------------------ the programme bus ---
@@ -79,10 +80,12 @@ extension SelfTest {
         }
         patient.read(frames: 64, into: readBuf)
         check("both rings drain together", patient.available() == 0)
+        // Alive is what is WRITTEN to (Windows, 10 September 2026): the card
+        // still writing writes after the wait, and the quiet one does not.
+        Thread.sleep(forTimeInterval: 0.12)
         block.withUnsafeBufferPointer { p in
             patient.write(key: "alive", samples: p.baseAddress!, frames: 64, rate: rate)
         }
-        Thread.sleep(forTimeInterval: 0.12)
         check("a card that has gone quiet stops holding the stream up",
               patient.available() == 64, "\(patient.available())")
         out.append("")

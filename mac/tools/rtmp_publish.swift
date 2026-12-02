@@ -12,7 +12,9 @@ let base = String(url.dropLast(key.count + 1))
 print("publishing to", base, "key", key)
 
 let client = RTMPClient(url: base, key: key)
-do { try client.connect(timeout: 15) } catch {
+// The app's own limit, ten seconds, so check_rtmp.py can time a server that
+// never answers against it.
+do { try client.connect(timeout: C.streamTimeout) } catch {
     print("CONNECT FAILED:", error); exit(1)
 }
 print("connected and publishing")

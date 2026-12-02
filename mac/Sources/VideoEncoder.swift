@@ -160,9 +160,17 @@ final class VideoEncoder {
         framesIn += 1
         let pts = CMTime(value: CMTimeValue(milliseconds), timescale: 1000)
         let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        // A keyframe asked for goes with THIS frame. It is a per frame option
+        // and was set as a session property, which VideoToolbox ignores.
+        lock.lock()
+        let key = keyNext
+        keyNext = false
+        lock.unlock()
+        let properties = key
+            ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil
         VTCompressionSessionEncodeFrame(
             session, imageBuffer: buffer, presentationTimeStamp: pts,
-            duration: duration, frameProperties: nil, infoFlagsOut: nil
+            duration: duration, frameProperties: properties, infoFlagsOut: nil
         ) { [weak self] status, _, sample in
             guard let self, status == noErr, let sample,
                   CMSampleBufferDataIsReady(sample) else { return }
@@ -227,10 +235,14 @@ final class VideoEncoder {
     /// Ask for a keyframe now. Used when the picture source is swapped, so a
     /// viewer joining at that moment is not left with half of the old shot.
     func forceKeyframe() {
-        guard let session else { return }
-        VTSessionSetProperty(session, key: kVTEncodeFrameOptionKey_ForceKeyFrame,
-                             value: kCFBooleanTrue)
+        lock.lock(); keyNext = true; lock.unlock()
     }
+
+    /// The next frame encoded is a keyframe. See `forceKeyframe`.
+    private var keyNext = false
+
+    /// Whether a keyframe is waiting for the next frame, for the checks.
+    var keyframeAsked: Bool { lock.lock(); defer { lock.unlock() }; return keyNext }
 
     func close() {
         guard let session else { return }

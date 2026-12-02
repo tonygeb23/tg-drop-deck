@@ -28,6 +28,10 @@ final class HotkeyPanel {
     private var captured: HotkeyCombination?
     private var readout: NSTextField!
     private var warning: NSTextField!
+    /// Why a combination may not be this hotkey, as a whole sentence, or nil.
+    /// The global one refuses keys every program needs; a pad's refuses the
+    /// app's own keys. The pad's own current key is the caller's to exempt.
+    var refuse: ((HotkeyCombination) -> String?)?
 
     init(title: String, global: Bool, current: String?, speaker: Speaker) {
         self.title = title
@@ -126,6 +130,21 @@ final class HotkeyPanel {
             warning.stringValue = "A global hotkey needs a modifier. "
                 + "\(combination.label) on its own would be taken from every other program."
             speaker.announce(warning.stringValue)
+            return true
+        }
+        // A bank 4 key with no modifier is never looked for by the window,
+        // so it would be a key that silently does nothing.
+        if !global && combination.isBare {
+            warning.stringValue = "A pad's hotkey needs Command, Option, Control or Shift with "
+                + "it. \(combination.spoken) on its own belongs to whatever has the focus, so "
+                + "it would never reach the pad. Pick another combination, or press Escape to "
+                + "leave this one alone."
+            speaker.announce(warning.stringValue)
+            return true
+        }
+        if let said = refuse?(combination) {
+            warning.stringValue = said
+            speaker.announce(said)
             return true
         }
         captured = combination
@@ -249,7 +268,7 @@ final class SourcesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
         label("Device", 90)
         devicePopup = NSPopUpButton(frame: NSRect(x: 0, y: 64, width: 300, height: 26))
-        devicePopup.addItem(withTitle: "Default input")
+        devicePopup.addItem(withTitle: "Nothing chosen")
         for d in devices { devicePopup.addItem(withTitle: d.name) }
         devicePopup.setAccessibilityLabel("Device")
         devicePopup.target = self
@@ -277,7 +296,7 @@ final class SourcesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
         label("Which channel", 140)
         channelPopup = NSPopUpButton(frame: NSRect(x: 310, y: 114, width: 300, height: 26))
-        for c in MicChannel.allCases { channelPopup.addItem(withTitle: c.label) }
+        for c in MicChannel.sourceCases { channelPopup.addItem(withTitle: c.label) }
         channelPopup.setAccessibilityLabel("Which channel")
         channelPopup.target = self
         channelPopup.action = #selector(fieldChanged)
@@ -371,7 +390,7 @@ final class SourcesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         // does not mean "does not apply" to somebody reading it aloud: it
         // reads as the setting in force, and it would be the opposite of what
         // actually happens to that program's audio.
-        channelPopup.selectItem(at: MicChannel.allCases.firstIndex(
+        channelPopup.selectItem(at: MicChannel.sourceCases.firstIndex(
             of: c.isProcess ? .stereo : c.channel) ?? 0)
         gainSlider.doubleValue = Double(c.gainDB)
         onAirBox.state = c.onAir ? .on : .off
@@ -408,9 +427,9 @@ final class SourcesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         // untouched so switching the source back to a device brings the real
         // one straight back rather than quietly becoming stereo.
         if !c.isProcess && !wasProcess {
-            c.channel = MicChannel.allCases[max(0, channelPopup.indexOfSelectedItem)]
+            c.channel = MicChannel.sourceCases[max(0, channelPopup.indexOfSelectedItem)]
         }
-        channelPopup.selectItem(at: MicChannel.allCases.firstIndex(
+        channelPopup.selectItem(at: MicChannel.sourceCases.firstIndex(
             of: c.isProcess ? .stereo : c.channel) ?? 0)
         c.gainDB = Float(gainSlider.doubleValue.rounded())
         c.onAir = onAirBox.state == .on
@@ -457,7 +476,7 @@ final class SourcesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         case "from":
             text = c.isProcess
                 ? (programs.first { $0.bundleID == c.bundleID }?.name ?? c.bundleID ?? "not chosen")
-                : (devices.first { $0.uid == c.deviceUID }?.name ?? "Default input")
+                : (devices.first { $0.uid == c.deviceUID }?.name ?? "nothing chosen")
         default: text = c.onAir ? "yes" : "no"
         }
         let field = NSTextField(labelWithString: text)

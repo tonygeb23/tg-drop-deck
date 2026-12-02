@@ -973,14 +973,14 @@ extension SelfTest {
         before.picture = C.pictureCamera
         var after = before
         after.colourBackground = "navy"
-        check("Preferences OK rebuilds a held picture whose settings changed, and says so on the air",
+        check("Preferences OK rebuilds a held picture whose look changed, and says what it came up as on the air",
               { let c = MainWindow.picturePrefsChange(before: before, after: after,
                                                       held: true, live: true)
-                return c.rebuild && c.say == MainWindow.picturePrefsSentence }())
+                return c.rebuild && c.tellResult && c.say == nil }())
         check("for a preview alone it rebuilds and says nothing",
               { let c = MainWindow.picturePrefsChange(before: before, after: after,
                                                       held: true, live: false)
-                return c.rebuild && c.say == nil }())
+                return c.rebuild && !c.tellResult && c.say == nil }())
         check("with nothing holding it there is nothing to rebuild",
               { let c = MainWindow.picturePrefsChange(before: before, after: after,
                                                       held: false, live: false)
@@ -991,6 +991,26 @@ extension SelfTest {
               { let c = MainWindow.picturePrefsChange(before: before, after: retitled,
                                                       held: true, live: true)
                 return !c.rebuild && c.say == nil }())
+        // Windows 4.0.1: the size, the frame rate and the quality are fixed
+        // when the encoder starts, so they rebuild nothing and say so.
+        var resized = before
+        resized.videoWidth = 1920
+        resized.videoHeight = 1080
+        check("a new size live does not rebuild the camera, and says it starts next time",
+              { let c = MainWindow.picturePrefsChange(before: before, after: resized,
+                                                      held: true, live: true)
+                return !c.rebuild && !c.tellResult && c.say == MainWindow.picturePrefsSentence }())
+        check("nor does a new picture quality",
+              { let c = MainWindow.picturePrefsChange(before: before, after: before,
+                                                      held: true, live: true,
+                                                      bitrateBefore: 2500, bitrateAfter: 4000)
+                return !c.rebuild && c.say == MainWindow.picturePrefsSentence }())
+        check("off the air a new size says nothing",
+              MainWindow.picturePrefsChange(before: before, after: resized,
+                                            held: false, live: false).say == nil)
+        check("the sentence is Windows'",
+              MainWindow.picturePrefsSentence == "The new picture size and quality start the "
+                + "next time you go live or record the picture")
 
         // Finding 6: a look from another thread takes the settings it was
         // handed, and never asks the board.

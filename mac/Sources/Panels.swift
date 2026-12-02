@@ -135,6 +135,10 @@ final class SearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private var queryField: NSTextField!
     private var countLabel: NSTextField!
     private var alert: NSAlert!
+    /// Says the match count once typing stops (Windows 4.0.1). Optional, so
+    /// a check can build the panel with nobody to speak.
+    var speaker: Speaker?
+    private var countLater: DispatchWorkItem?
 
     init(board: Board, isPlaying: @escaping (Int) -> Bool, play: @escaping (Int) -> Void) {
         self.board = board
@@ -189,6 +193,9 @@ final class SearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         alert.window.initialFirstResponder = queryField
 
         let response = ModalAudit.run(alert)
+        // Nothing is said about a search that has closed.
+        countLater?.cancel()
+        countLater = nil
         guard table.selectedRow >= 0, table.selectedRow < matches.count else { return nil }
         let chosen = matches[table.selectedRow]
         switch response {
@@ -203,8 +210,32 @@ final class SearchPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let all = board.slots.filter { $0.isAssigned && !$0.hidden }
         matches = q.isEmpty ? all : all.filter { $0.searchLabel().lowercased().contains(q) }
         table.reloadData()
-        countLabel.stringValue = matches.isEmpty ? "No matches"
-            : matches.count == 1 ? "1 match" : "\(matches.count) matches"
+        countLabel.stringValue = SearchPanel.countWords(matches.count)
+        sayCountLater()
+    }
+
+    /// "No matches", "1 match", "3 matches".
+    static func countWords(_ n: Int) -> String {
+        n == 0 ? "No matches" : n == 1 ? "1 match" : "\(n) matches"
+    }
+
+    /// The number of matches, once typing has stopped.
+    ///
+    /// The count only ever appeared as a silently changing label, so typing
+    /// into this box gave a VoiceOver user nothing back, and no matches at all
+    /// was indistinguishable from a match. Restarted on every change, queued
+    /// behind whatever VoiceOver is saying about the typing, said at every
+    /// level but none (it is what you cannot otherwise know without leaving
+    /// the box), and never after the window has closed.
+    private func sayCountLater() {
+        guard let speaker else { return }
+        countLater?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let alert = self.alert, alert.window.isVisible else { return }
+            speaker.announce(SearchPanel.countWords(self.matches.count), interrupt: false)
+        }
+        countLater = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + C.searchCountDelaySeconds, execute: work)
     }
 
     @objc private func rowActivated() {
@@ -423,7 +454,10 @@ enum KeyboardHelp {
           Shift Return                  Segue into it from what is on air
           Space                         Tick or untick: unticked stays in the
                                         list and is skipped
-          Delete                        Remove it from the running order
+          Delete                        Remove it, or on the track on air,
+                                        press twice within ten seconds
+          Option Return or Command I    Crossfade for this track
+          Option Shift A                Add songs to the end
           Option Up / Option Down       Move it
           Option Home / Option End      Send it to the top or the end
           Shift A / Shift U             Tick or untick every track
@@ -440,8 +474,8 @@ enum KeyboardHelp {
         A BEEP BEFORE A TRACK ENDS
           Off until you ask for it, in Preferences, Playlist. Six shapes rather
           than six pitches, because over a song a bell and a sweep are told
-          apart instantly where two tones a third apart are not. It plays where
-          you hear yourself, so it never reaches the stream or a recording.
+          apart instantly where two tones a third apart are not. It plays on
+          What I listen on, so it never reaches the stream or a recording.
 
         THE MICROPHONE
           Command M                     Microphone on and off
@@ -457,7 +491,7 @@ enum KeyboardHelp {
 
           IF COMMAND M DOES NOTHING AT ALL, another program has probably taken
           the key before Drop Deck can hear it. Option Shift M still works, and
-          so does Microphone on in the On air menu. Help, Check the keyboard
+          so does Microphone in the On air menu. Help, Check the keyboard
           lists every key that really reaches Drop Deck, so you can see which
           one is being taken.
 
@@ -503,7 +537,8 @@ enum KeyboardHelp {
 
         WHAT IS COMING UP
           Command Shift C               The cue sheet: everything ticked, top
-                                        to bottom, draining as the show runs
+                                        to bottom, draining as the show runs.
+                                        Also on the Playlist menu
           N                             Say the next three, in one sentence
           Return                        Cross into the track you are on
 
@@ -561,8 +596,8 @@ enum KeyboardHelp {
                                         meant
           Command Shift B               What the stream is doing
           Command Shift A               Who is listening
-          Command Shift Return          Play the running order from the top,
-                                        from anywhere in the app
+          Command Shift Return          Play the running order from the track
+                                        you are on, from anywhere in the app
 
           Sounds, beds, the playlist and your microphone go out. Your preview
           and the end of track beep do not, because those are yours. Encoding

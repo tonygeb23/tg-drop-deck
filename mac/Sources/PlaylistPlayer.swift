@@ -23,6 +23,11 @@ final class PlaylistPlayer {
 
     private(set) var isPlaying = false
     private(set) var index = 0
+    /// The track on air itself, so the index can be found again by WHO is
+    /// playing after rows move round it. Windows adjusts `player.index` by
+    /// hand in each of its move, insert and remove paths; finding the same
+    /// object again is the same answer and cannot miss a path.
+    private weak var onAirTrack: Track?
     private(set) var lastError: String?
 
     /// Starts at 1 so the first item lands on deck A.
@@ -43,6 +48,9 @@ final class PlaylistPlayer {
     var onStarting: (() -> Void)?
 
     var warnBeforeEnd = C.defaultWarnBeforeEnd
+    /// The board's "Match the loudness of songs and sounds". See
+    /// `Loudness.trimFor`; a trim set on a track still wins.
+    var matchLoudness = false
     var warnSeconds = C.defaultWarnSeconds
 
     init(playlist: Playlist, group: MixerGroup) {
@@ -97,7 +105,8 @@ final class PlaylistPlayer {
         let track = playlist.tracks[at]
         let started = group.primary.play(
             slotIndex: nextDeck(), path: track.filepath, bus: C.busPlaylist,
-            loop: false, trimDB: track.trimDB, name: track.displayName,
+            loop: false, trimDB: Loudness.trimFor(track, matching: matchLoudness),
+            name: track.displayName,
             duration: track.duration,
             fadeIn: fadeIn ?? C.segueFadeIn,
             // Pre-loaded with this item's own handover, so a later release with
@@ -110,6 +119,7 @@ final class PlaylistPlayer {
         ddTrace("start row \(at) \(track.displayName) duration=\(track.duration ?? -1) "
                 + "tail=\(track.tailSilence ?? -1)")
         index = at
+        onAirTrack = track
         voice = started
         warnedFor = nil
         onMoved?(at, track)
@@ -143,6 +153,27 @@ final class PlaylistPlayer {
         voice = nil
         isPlaying = false
         if !quiet { onStopped?() }
+    }
+
+    /// A row has been taken out of the running order. A row ABOVE the one on
+    /// air moves it up by one, and the index has to follow, or it points at
+    /// the next song while this one plays on (Windows'
+    /// `remove_selected`, `player.index -= 1`). The row on air itself is the
+    /// caller's to stop first.
+    func removed(at row: Int) {
+        if resync() { return }
+        if index > row { index -= 1 }
+    }
+
+    /// Rows were moved, or put in, round the track on air: find it again.
+    /// True when it was found, false when it is no longer in the list (or
+    /// nothing is playing), in which case the index is left alone.
+    @discardableResult
+    func resync() -> Bool {
+        guard let track = onAirTrack,
+              let at = playlist.tracks.firstIndex(where: { $0 === track }) else { return false }
+        index = at
+        return true
     }
 
     @discardableResult
@@ -201,7 +232,9 @@ final class PlaylistPlayer {
     /// down the list. Without this, the next handover would count from the
     /// wrong row and replay whatever slid into its old place.
     func rowsInserted(at row: Int, count: Int) {
-        guard isPlaying, count > 0, row <= index else { return }
+        guard isPlaying, count > 0 else { return }
+        if resync() { return }
+        guard row <= index else { return }
         index += count
     }
 

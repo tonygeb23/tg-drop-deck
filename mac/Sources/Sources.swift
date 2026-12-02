@@ -37,11 +37,22 @@ struct SourceConfig {
     /// for the source, so it does not lag as much." Zero is the default and
     /// costs nothing at all. See `DelayLine`.
     var delayMS: Double = 0
+    /// What a source row holds that this build does not know: Windows'
+    /// `device_name`, `device_hostapi` and `program` among them. Written back
+    /// as it came, so a Mac save never takes a Windows source's input away
+    /// (board audit, item 8). `kind` is kept exactly as read for the same
+    /// reason, Windows' "program" included.
+    var unknown: [String: Any] = [:]
 
     var isProcess: Bool { kind == "process" }
 
+    static let knownKeys: Set<String> = [
+        "id", "name", "kind", "device_uid", "bundle_id", "channel", "gain_db",
+        "on_air", "monitor", "muted", "delay_ms",
+    ]
+
     func toDict() -> [String: Any] {
-        [
+        unknown.merging([
             "id": id, "name": name, "kind": kind,
             "device_uid": deviceUID as Any? ?? NSNull(),
             "bundle_id": bundleID as Any? ?? NSNull(),
@@ -50,11 +61,12 @@ struct SourceConfig {
             "on_air": onAir, "monitor": monitor, "muted": muted,
             // The Windows spelling, because a board moves between the copies.
             "delay_ms": delayMS,
-        ]
+        ]) { _, mine in mine }
     }
 
     static func fromDict(_ d: [String: Any]) -> SourceConfig? {
         var c = SourceConfig()
+        c.unknown = d.filter { !knownKeys.contains($0.key) }
         c.id = d["id"] as? String ?? UUID().uuidString
         c.name = d["name"] as? String ?? "Source"
         c.kind = d["kind"] as? String ?? "device"
@@ -204,7 +216,15 @@ class BaseSource: RunningSource {
 
     let monitorRing = AudioRing(frames: C.micRingFrames)
     let airRing = AudioRing(frames: C.micRingFrames)
-    var outputRate: Double = C.defaultSampleRate
+    /// The main output's rate, which both rings are read at. Setting it
+    /// re-rates and empties them, so a source never primes against the last
+    /// card's numbers. See `setOutputRate`.
+    var outputRate: Double = C.defaultSampleRate {
+        didSet { monitorRing.clear(rate: outputRate); airRing.clear(rate: outputRate) }
+    }
+    /// The fill both rings keep. A sound card's is a microphone's; a captured
+    /// program overrides it. Windows 4.0.1.
+    var ringMargin: Double { C.ringMarginSeconds }
     var resampler: RTResampler?
     /// One line, ahead of BOTH rings. See `DelayLine` for why that is one and
     /// not two. It is resized here, on the settings thread, and never inside
@@ -219,6 +239,8 @@ class BaseSource: RunningSource {
         self.config = config
         stereo = .allocate(capacity: capacity * 2)
         resampled = .allocate(capacity: capacity * 4)
+        monitorRing.marginSeconds = ringMargin
+        airRing.marginSeconds = ringMargin
     }
 
     deinit { stereo.deallocate(); resampled.deallocate() }
@@ -256,7 +278,9 @@ class BaseSource: RunningSource {
     /// interface has to be mixed or picked, and "both, mixed together" is the
     /// right default for one. A captured PROGRAM overrides it, because there
     /// is nothing to choose: see `ProcessSource`.
-    var foldChannel: MicChannel { config.channel }
+    /// A source never picks a side: "voice" is the plain average, as Windows'
+    /// sources do it, and the board keeps the word it read.
+    var foldChannel: MicChannel { config.channel == .voice ? .mix : config.channel }
 
     func grow(_ frames: Int) {
         guard frames > capacity else { return }
@@ -314,6 +338,7 @@ class BaseSource: RunningSource {
 
     func readAir(frames: Int, into out: UnsafeMutablePointer<Float>) {
         guard isRunning, config.onAir, !config.muted else {
+            airRing.forget()
             out.update(repeating: 0, count: frames * 2)
             return
         }
@@ -322,6 +347,7 @@ class BaseSource: RunningSource {
 
     func readMonitor(frames: Int, into out: UnsafeMutablePointer<Float>) {
         guard isRunning, config.monitor, !config.muted else {
+            monitorRing.forget()
             out.update(repeating: 0, count: frames * 2)
             return
         }
@@ -356,9 +382,25 @@ final class DeviceSource: BaseSource {
         // source set to a mixer on a desk would quietly become the laptop lid,
         // sound perfectly healthy, and put the wrong thing on the air. Windows
         // refuses the same way, with the same words.
+        // **No input chosen opens nothing** (Windows 4.0.1, NO_INPUT_CHOSEN).
+        // The layer below opens the default input for a nil device, which is
+        // the microphone, so a board with an unfinished source, or any
+        // source written on Windows (it names its card by name, not by a
+        // Core Audio UID, or captures a Windows program), opened the
+        // microphone the moment it was opened, with no key pressed.
+        guard config.kind == "device", !(config.deviceUID ?? "").isEmpty else {
+            setError(SourceGroup.noInputChosen)
+            return false
+        }
         if let uid = config.deviceUID, !uid.isEmpty,
            AudioDevices.deviceID(forUID: uid) == nil {
             setError("\(AudioDevices.name(forUID: uid) ?? "That device") is not plugged in")
+            return false
+        }
+        // On the far end of the cable the show is being sent into, it would put
+        // the show back into itself. Asked before anything opens; see LoopGuard.
+        if LoopGuard.refuses(config) {
+            setError(LoopGuard.refusedError)
             return false
         }
         guard input.open(deviceUID: config.deviceUID) else {
@@ -534,6 +576,12 @@ final class ProcessSource: BaseSource {
     /// disabled for a program, correctly, because the setting does not apply.
     /// Reported by Tony: Logic Pro arrived on YouTube in mono.
     override var foldChannel: MicChannel { .stereo }
+
+    /// **A program's ring keeps 30 ms, not 5** (Windows 4.0.1). Its delay is
+    /// heard by nobody live, and a game keeps its capture thread waiting for
+    /// longer than 5 ms: simulated, 36 splices and half a hole a minute at
+    /// 5 ms, none at 30. A splice on game music is a tick.
+    override var ringMargin: Double { C.programRingMarginSeconds }
 
     /// How a tap is asked for. **The only place it is built**, because getting
     /// this wrong is silent.
@@ -766,9 +814,25 @@ final class SourceGroup: AudioSource {
     /// fastest way to find out what a noise is mid link.
     var soloed: String?
 
+    /// What `lastError` holds for a sound card source with no input chosen.
+    /// Its own value, so it can be said as THAT rather than "would not open".
+    static let noInputChosen = "no input chosen"
+
+    /// The wanted sources that are off because no input is chosen, by name.
+    var unchosen: [String] {
+        all.filter { ($0.config.onAir || $0.config.monitor) && !$0.isRunning
+                     && $0.lastError == SourceGroup.noInputChosen }
+           .map { $0.config.name }
+    }
+
     private var scratch: UnsafeMutablePointer<Float>
     private var capacity = 8192
     private let lock = NSLock()
+    /// One rate converter per member that is not at the monitor card's rate.
+    /// Touched only by the monitor card's own callback. See
+    /// `readMonitor(frames:rate:into:)`.
+    private var adapters: [ObjectIdentifier: RateAdapter] = [:]
+    private var monitorBlocks = 0
 
     init() { scratch = .allocate(capacity: capacity * 2) }
     deinit { scratch.deallocate() }
@@ -1001,23 +1065,82 @@ final class SourceGroup: AudioSource {
 
     /// What the presenter hears of all this, which never reaches the stream.
     func readMonitor(frames: Int, into out: UnsafeMutablePointer<Float>) {
+        readMonitor(frames: frames, rate: 0, into: out)
+    }
+
+    /// What the presenter hears, at the rate of the card they hear it on.
+    ///
+    /// The microphone and the sources run at the main output's rate and the
+    /// confidence feed at the send's, and a monitor card can be at another
+    /// rate from both. Read as though they matched, a 48 kHz microphone on
+    /// 44.1 kHz headphones came back 1.5 semitones flat and spliced 37 times a
+    /// second. So any member at another rate is read at its OWN rate, for
+    /// exactly this block's length of time, and converted (`RateAdapter`). A
+    /// member at the card's rate, or any member when `rate` is 0, is read
+    /// exactly as before. Windows' `SourceGroup.read_at`.
+    ///
+    /// An adapter is made the first time a member is heard at another rate,
+    /// on this callback, which is one allocation per member per card change;
+    /// after that nothing here allocates.
+    func readMonitor(frames: Int, rate: Double, into out: UnsafeMutablePointer<Float>) {
         grow(frames)
         out.update(repeating: 0, count: frames * 2)
+        monitorBlocks &+= 1
+        var used = 0
         if let mic, mic.isOpen, mic.monitorWanted, audible(micDuckKey) {
-            mic.readMonitor(frames: frames, into: scratch)
+            used += atRate(mic, own: mic.outputRate, frames: frames, rate: rate) {
+                mic.readMonitor(frames: $0, into: $1)
+            }
             for i in 0..<(frames * 2) { out[i] += scratch[i] }
         }
         for source in all where audible(source.config.id) {
-            source.readMonitor(frames: frames, into: scratch)
+            used += atRate(source, own: SourceGroup.ownRate(source), frames: frames,
+                           rate: rate) { source.readMonitor(frames: $0, into: $1) }
             for i in 0..<(frames * 2) { out[i] += scratch[i] }
         }
         // The extras are never soloed away. A confidence feed is the presenter
         // checking what the other end is being handed, and taking it off
         // because they pressed Solo on something is the opposite of useful.
         for extra in extras {
-            extra.readMonitor(frames: frames, into: scratch)
+            used += atRate(extra, own: SourceGroup.ownRate(extra), frames: frames,
+                           rate: rate) { extra.readMonitor(frames: $0, into: $1) }
             for i in 0..<(frames * 2) { out[i] += scratch[i] }
         }
+        // A member that has gone takes its adapter with it. Rare, so the
+        // allocation here is not on the ordinary path.
+        if adapters.count > used {
+            let now = monitorBlocks
+            adapters = adapters.filter { $0.value.lastUsed == now && $0.value.member != nil }
+        }
+    }
+
+    /// One member into `scratch`, converted when its rate is not the card's.
+    /// 1 when an adapter was used for it, 0 when it was read as it comes.
+    private func atRate(_ member: AnyObject, own: Double, frames: Int, rate: Double,
+                        read: (Int, UnsafeMutablePointer<Float>) -> Void) -> Int {
+        guard own > 0, rate > 0, abs(own - rate) > 0.5 else {
+            read(frames, scratch)
+            return 0
+        }
+        let key = ObjectIdentifier(member)
+        var adapter = adapters[key]
+        if adapter == nil || adapter!.member !== member
+            || adapter!.sourceRate != own || adapter!.rate != rate {
+            let made = RateAdapter(sourceRate: own, rate: rate)
+            made.member = member
+            adapters[key] = made
+            adapter = made
+        }
+        adapter!.lastUsed = monitorBlocks
+        adapter!.read(frames: frames, into: scratch, fetch: read)
+        return 1
+    }
+
+    /// The rate a member is read at, or 0 when it does not say.
+    static func ownRate(_ member: RunningSource) -> Double {
+        if let source = member as? BaseSource { return source.outputRate }
+        if let confidence = member as? Confidence { return confidence.outputRate }
+        return 0
     }
 }
 
@@ -1076,5 +1199,9 @@ final class SourceMonitor: AudioSource {
     init(_ group: SourceGroup) { self.group = group }
     func read(frames: Int, into out: UnsafeMutablePointer<Float>) {
         group.readMonitor(frames: frames, into: out)
+    }
+    /// At the rate of the card reading it. See `SourceGroup.readMonitor(frames:rate:into:)`.
+    func read(frames: Int, rate: Double, into out: UnsafeMutablePointer<Float>) {
+        group.readMonitor(frames: frames, rate: rate, into: out)
     }
 }

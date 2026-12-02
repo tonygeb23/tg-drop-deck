@@ -119,6 +119,37 @@ final class Framer {
         return made
     }
 
+    /// Off the caller's thread, for the streaming thread (Windows 4.0.1, the
+    /// sound comes first). Vision's face detection is tens of milliseconds a
+    /// look, and run on the thread that sends the sound it held the next read
+    /// of the bus back until the ring overflowed. One look at a time: a look
+    /// asked for while one is still running is skipped, never queued, so a
+    /// slow machine looks less often rather than falling further behind.
+    /// Returns whether a look was started.
+    @discardableResult
+    func lookAside(_ buffer: CVPixelBuffer) -> Bool {
+        lock.lock()
+        if looking { lock.unlock(); return false }
+        looking = true
+        lock.unlock()
+        lastLook = clock()
+        Framer.aside.async { [weak self] in
+            guard let self else { return }
+            let made = self.measure(buffer)
+            self.lock.lock(); self.reading = made; self.looking = false; self.lock.unlock()
+            self.maybeSay(made)
+        }
+        return true
+    }
+
+    /// Whether a look is running on the side right now.
+    var isLooking: Bool { lock.lock(); defer { lock.unlock() }; return looking }
+
+    private var looking = false
+    /// One serial queue for every framer: there is one camera.
+    private static let aside = DispatchQueue(label: "app.tgstudios.dropdeck.framing",
+                                             qos: .utility)
+
     /// One reading, with no speech and no state. Safe to call anywhere.
     func measure(_ buffer: CVPixelBuffer) -> FramingReading {
         let width = CVPixelBufferGetWidth(buffer)

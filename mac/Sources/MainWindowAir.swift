@@ -23,19 +23,25 @@ extension MainWindow {
     /// same on air mix, which the one switch keeps the microphone out of, and
     /// "On air to YouTube" used to carry no warning at all. A picture
     /// recording is a recording, for the same reason.
+    ///
+    /// **With the reason** (Windows 4.0.1), from `micOffAirReason`, so it can
+    /// never disagree with what Command M says, and the way out of each:
+    /// Send my microphone lives on the Microphone page now, and a solo is
+    /// dropped with the key that set it.
     var micOffAirNote: String? {
-        MainWindow.micOffAirNote(sendMic: board.stream.sendMic,
+        MainWindow.micOffAirNote(reason: micOffAirReason,
                                  streaming: streamer.isOn || videoStreamer.isOn,
                                  recording: recorder.isRecording || videoRecorder.isRecording)
     }
 
-    static func micOffAirNote(sendMic: Bool, streaming live: Bool, recording taping: Bool) -> String? {
-        guard !sendMic else { return nil }
+    static func micOffAirNote(reason: String, streaming live: Bool, recording taping: Bool) -> String? {
+        guard !reason.isEmpty else { return nil }
         guard live || taping else { return nil }
         let what = live && taping ? "the stream or the recording"
                  : live ? "the stream" : "the recording"
-        return "Your microphone is NOT going to \(what). "
-             + "Preferences, Streaming, put the microphone on the air"
+        let fix = reason == MainWindow.soloedReason ? "Option Command S drops the solo"
+                                                     : "Preferences, Microphone turns it on"
+        return "Your microphone is NOT going to \(what): \(reason). \(fix)"
     }
 
     // ---------------------------------------------------------- microphone ---
@@ -53,7 +59,9 @@ extension MainWindow {
     func toggleMic() {
         if mic.isOpen {
             mic.close()
-            speaker.announceState("Microphone off. Music back up")
+            // Two words, Windows 4.0.1 (feedback 48): "Music back up" was
+            // said with ducking off too.
+            speaker.announceState("Mic off")
             updateStatusLine()
             return
         }
@@ -101,6 +109,20 @@ extension MainWindow {
         let missing = MicDiag.missing(chosenUID: board.micDeviceUID,
                                       chosenName: board.micDeviceName,
                                       isPresent: { AudioDevices.deviceID(forUID: $0) != nil })
+        // Before anything opens: a microphone on the far end of the cable the
+        // show is being sent into puts the show back into itself. With no send
+        // running there is no loop, and `startSend` refuses the setup if one is
+        // started later. Windows' `_toggle_mic`.
+        let loops = sending && board.stream.sendMic
+            ? LoopGuard.capturesItself(sendUID: send?.deviceUID, captures: [
+                (LoopGuard.yourMicrophone, missing == nil ? board.micDeviceUID : nil)])
+            : []
+        if !loops.isEmpty {
+            speaker.announce(loops.joined(separator: " "))
+            updateStatusLine()
+            updateAirMenu()
+            return
+        }
         guard mic.open(deviceUID: missing == nil ? board.micDeviceUID : nil,
                        outputRate: group.sampleRate) else {
             speaker.announceState(MicDiag.failureLine(reason: MicDiag.explain(mic.lastStatus),
@@ -108,10 +130,12 @@ extension MainWindow {
             updateAirMenu()
             return
         }
-        var line = "Microphone on, \(mic.deviceName ?? "default input"). Music ducked"
-        if let missing { line += MicDiag.fellBack(missing) }
-        if let warning = micOffAirNote { line += ". \(warning)" }
-        speaker.announceState(line)
+        let said = MainWindow.micOnLine(name: mic.deviceName ?? "default input",
+                                        lastNamed: micNamed, missing: missing,
+                                        keptOut: goingAnywhere ? micOffAirReason : "",
+                                        ducking: board.ducking)
+        micNamed = said.named
+        speaker.announceState(said.line)
         updateStatusLine()
         updateAirMenu()
         // A microphone that opens is not yet a microphone that works.
@@ -155,13 +179,14 @@ extension MainWindow {
         guard let path = recorder.start(taps: group.taps, rate: group.sampleRate,
                                         format: board.recordFormat,
                                         bitrate: board.recordBitrate,
-                                        folder: board.recordFolder) else {
+                                        folder: recordFolder()) else {
             speaker.announceState("Recording would not start. "
                                   + (recorder.lastError ?? "no reason given"))
             return
         }
         // The taps only feed the mixers once something is listening.
         group.syncTaps()
+        syncLiveActivity()
         // Whatever is already on the air belongs at 0:00, or the first track
         // of the show is missing from its own track list.
         noteCurrentTrack()
@@ -253,7 +278,7 @@ extension MainWindow {
     }
 
     func openRecordingsFolder() {
-        let folder = board.recordFolder ?? Recorder.defaultFolder()
+        let folder = recordFolder() ?? Recorder.defaultFolder()
         try? FileManager.default.createDirectory(atPath: folder,
                                                  withIntermediateDirectories: true)
         NSWorkspace.shared.open(URL(fileURLWithPath: folder))
@@ -312,7 +337,9 @@ extension MainWindow {
         // What is about to happen, said before it happens, and checked.
         // Nearly every way of getting a broadcast wrong survives the
         // connection and ruins the show quietly.
-        if board.askBeforeLive {
+        // Asked even with the question off, once per key the first start tied
+        // to a custom server (Windows 4.0.0): see `keyWaitingForConfirm`.
+        if board.askBeforeLive || keyWaitingForConfirm(to) {
             // A LOOP, because Put it right opens the page that fixes it and
             // then the question is worth asking again with the fix in. One
             // shot would send somebody to Preferences and leave them off air
@@ -336,12 +363,23 @@ extension MainWindow {
                     speaker.announceState(GoLivePanel.stayOffSentence(report))
                     return
                 case .putItRight(let page):
-                    showPreferences(tab: page == C.fixVideo ? "Video streaming" : "Streaming")
+                    // Where the reason was made (Windows 4.0.1): the
+                    // Microphone page with Send my microphone in front of
+                    // you, or Source control for a solo.
+                    switch page {
+                    case C.fixVideo: showPreferences(tab: "Video streaming")
+                    case C.fixMic: showPreferences(tab: "Microphone", focusSendMic: true)
+                    case C.fixSourceControl: showSourceControl()
+                    default: showPreferences(tab: "Streaming")
+                    }
                     // Round again with the fix in, unless the box was ticked
                     // on the way past.
-                    asking = board.askBeforeLive
+                    asking = board.askBeforeLive || keyWaitingForConfirm(to)
                 case .goLive:
                     asking = false
+                    // Go live on a summary naming the server makes a tie the
+                    // first start made provisionally final.
+                    if keyWaitingForConfirm(to) { confirmStreamKey() }
                 }
             }
         } else {
@@ -366,13 +404,21 @@ extension MainWindow {
                              + "Set up streaming is on the On air menu")
             return
         }
+        airedRadio = false
         streamer.onState = { [weak self] state, detail in
             guard let self else { return }
             self.updateStatusLine()
             self.updateAirMenu()
             switch state {
             case .live:
-                var line = "On air"
+                // The whole line once per broadcast, and every reconnect
+                // after it just "Back on air" (Windows 4.0.1).
+                if self.airedRadio {
+                    self.speaker.announceState("Back on air")
+                    return
+                }
+                self.airedRadio = true
+                var line = "On air, \(self.onAirName(video: false))"
                 if self.mic.isOpen, let warning = self.micOffAirNote { line += ". \(warning)" }
                 self.speaker.announceState(line)
             case .failed: self.speaker.announceState("Could not go on air. \(detail)")
@@ -380,25 +426,41 @@ extension MainWindow {
             default: break
             }
         }
+        // Behind and losing audio, said as they happen, after whatever is
+        // being said rather than over it (Windows 4.0.1).
+        streamer.onSay = { [weak self] text in self?.speaker.announce(text, interrupt: false) }
         mic.onAir = board.stream.sendMic
         // What is playing, held before the connection so it is sent the
         // moment the station takes us.
         streamer.nowPlaying(nowPlayingTitle)
         _ = streamer.start(group: group, settings: board.stream)
+        syncLiveActivity()
         speaker.announceState("Connecting to \(board.stream.host)")
         updateStatusLine()
     }
 
     private func startVideoStream() {
+        // A kept key that belongs to another server is never sent, nor one
+        // waiting for a person to confirm its server (Windows 4.0.0).
+        if let refused = videoKeyRefusal() {
+            speaker.announce(refused)
+            return
+        }
+        airedVideo = false
         videoStreamer.onState = { [weak self] state, detail in
             guard let self else { return }
             self.updateStatusLine()
             self.updateAirMenu()
             switch state {
             case .live:
-                var line = "On air to \(StreamServers.serverLabel(self.board.videoServer))"
-                if self.mic.isOpen, let warning = self.micOffAirNote { line += ". \(warning)" }
-                self.speaker.announceState(line)
+                if self.airedVideo {
+                    self.speaker.announceState("Back on air")
+                } else {
+                    self.airedVideo = true
+                    var line = "On air, \(self.onAirName(video: true))"
+                    if self.mic.isOpen, let warning = self.micOffAirNote { line += ". \(warning)" }
+                    self.speaker.announceState(line)
+                }
             case .failed:
                 self.speaker.announceState("Could not go on air. \(detail)")
                 // A run that ended itself lets go of the picture too.
@@ -425,6 +487,7 @@ extension MainWindow {
             return
         }
         videoStreamer.setTitle(nowPlayingTitle)
+        syncLiveActivity()
         speaker.announceState("Connecting to "
                             + StreamServers.serverLabel(board.videoServer))
         updateStatusLine()
@@ -443,11 +506,13 @@ extension MainWindow {
         // asked in a hurry.
         let taping = recordingLine()
         if videoStreamer.isOn {
-            speaker.announceAnswer(MainWindow.withSentence(videoStreamer.statusLine(), taping))
+            speaker.announceAnswer(MainWindow.withSentence(
+                MainWindow.withSentence(videoStreamer.statusLine(), onAirBypassWords()), taping))
             return
         }
         if streamer.isOn {
-            speaker.announceAnswer(MainWindow.withSentence(streamer.statusLine(), taping))
+            speaker.announceAnswer(MainWindow.withSentence(
+                MainWindow.withSentence(streamer.statusLine(), onAirBypassWords()), taping))
             return
         }
         // **Off air, this answers with the pre-flight rather than a bare "Off
@@ -455,10 +520,11 @@ extension MainWindow {
         // board set up for a video platform and nothing else used to be told
         // "no server is set up yet" while Command B would have gone live
         // perfectly well.
+        // Windows' two forms: "goes live to", or "would go to, but" and the
+        // first stop. The warnings are the go live window's to say.
         let report = preflight()
-        var line = OnAir.offAirStatus(liveTo: board.liveTo, summary: report.summary())
-        let trouble = (report.stops + report.warnings).map { $0.text }
-        if !trouble.isEmpty { line += ". " + trouble.joined(separator: ". ") }
+        let line = OnAir.offAirStatus(liveTo: board.liveTo, summary: report.summary(),
+                                      firstStop: report.stops.first?.text)
         speaker.announceAnswer(MainWindow.withSentence(line, taping))
     }
 
@@ -477,19 +543,15 @@ extension MainWindow {
         let text = board.stream.statsURL.isEmpty
             ? "http://\(board.stream.host):\(board.stream.port)/status-json.xsl"
             : board.stream.statsURL
-        guard let url = URL(string: text) else {
-            speaker.announce("That statistics address is not a web address")
+        // A web address and nothing else, and no redirect to anything else
+        // (Windows 4.0.0). **And never a password**: this used to send the
+        // Icecast source password to whatever address the board named.
+        guard let request = StatsAsking.request(text) else {
+            speaker.announceAnswer(StatsAsking.notWebSentence)
             return
         }
-        speaker.announceAnswer("Asking \(url.host ?? text)")
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 8
-        if !board.stream.password.isEmpty {
-            let credentials = "\(board.stream.user):\(board.stream.password)"
-            let auth = Data(credentials.utf8).base64EncodedString()
-            request.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
-        }
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        speaker.announceAnswer("Asking \(request.url?.host ?? text)")
+        StatsAsking.session.dataTask(with: request) { [weak self] data, _, error in
             guard let self else { return }
             DispatchQueue.main.async {
                 if let error {
@@ -555,8 +617,10 @@ extension MainWindow {
     /// Help, Check my audio sources. Listens, then says what each one is
     /// really doing. Safe on air: it reads meters, never the audio.
     func showSourceCheck() {
-        SourceHealthPanel(group: sourceGroup, speaker: speaker,
-                          micOnAir: mic.onAir, micOpen: mic.isOpen).run(over: window)
+        let panel = SourceHealthPanel(group: sourceGroup, speaker: speaker,
+                                      micOnAir: mic.onAir, micOpen: mic.isOpen)
+        panel.micKeptOut = micOffAirReason
+        panel.run(over: window)
     }
 
     /// Say which sources would not open, once, quietly.
@@ -567,10 +631,11 @@ extension MainWindow {
     /// either: a source marked on air that is not running is the difference
     /// between a broadcast with your screen reader in it and one without.
     func announceSourceTrouble(_ trouble: [String]) {
-        guard !trouble.isEmpty else { return }
-        speaker.announceHelp(trouble.count == 1
-            ? "This source would not open. \(trouble[0])"
-            : "These sources would not open. \(trouble.joined(separator: ". "))")
+        // A source with no input chosen is said as THAT, in Windows' words,
+        // rather than as one that would not open. See `sourceTroubleLines`.
+        let lines = sourceTroubleLines(trouble)
+        guard !lines.isEmpty else { return }
+        speaker.announceHelp(lines.joined(separator: ". "))
     }
 
     /// Option Shift S. One list plus one set of controls that follows it,
@@ -709,18 +774,23 @@ extension MainWindow {
         guard announce else { return }
         var line = "Global hotkeys on. "
         let n = hotkeys.count
-        line += n == 0 ? "None assigned yet. Use Sounds, assign a global hotkey."
+        // The ones never registered, because they would take a key every
+        // program needs, one sentence per reason (Windows 4.0.1).
+        let unsafe = unsafeHotkeyNotes()
+        line += n == 0 ? (unsafe.isEmpty ? "None assigned yet. Use Sounds, assign a global hotkey."
+                                         : "None active.")
               : n == 1 ? "1 hotkey active." : "\(n) hotkeys active."
         if !refused.isEmpty {
             line += " These could not be registered, most likely because another "
                   + "program already uses them: " + refused.joined(separator: ", ")
         }
+        for note in sharedHotkeyNotes() + unsafe { line += " \(note)." }
         speaker.announceState(line)
     }
 
     /// A key for one slot, inside this app, for bank four only.
     func assignCustomHotkey() {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(.hotkey) else { return }
         guard slot.bank == C.bankMisc else {
             speaker.announce("\(slot.bankTitle) already has fixed hotkeys. "
                              + "Custom hotkeys are for bank four")
@@ -730,6 +800,9 @@ extension MainWindow {
                                 global: false,
                                 current: slot.customHotkey,
                                 speaker: speaker)
+        // Not one of the app's own keys: the pad would take it from the
+        // menu without a word (Windows' `_app_key_uses`).
+        panel.refuse = { [weak self] in self?.padKeyRefusal($0, for: slot) }
         guard let result = panel.run(over: window) else { return }
         switch result {
         case .cleared:
@@ -744,6 +817,8 @@ extension MainWindow {
             speaker.announce("Hotkey \(combination.spoken) for \(slot.displayName)")
         }
         refreshSlot(slot.index)
+        // The Playlist menu's Add songs label follows a pad taking its key.
+        updateAirMenu()
         touch()
     }
 
@@ -758,6 +833,8 @@ extension MainWindow {
                                 global: true,
                                 current: slot.globalHotkey,
                                 speaker: speaker)
+        // A key every program needs is never registered (Windows 4.0.1).
+        panel.refuse = { GlobalRefusal.refusal($0) }
         guard let result = panel.run(over: window) else { return }
         switch result {
         case .cleared:

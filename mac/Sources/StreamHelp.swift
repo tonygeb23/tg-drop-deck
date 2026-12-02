@@ -36,25 +36,24 @@ enum StreamHelp {
         + "their own address and lock it, because there is only one each.",
     ]
 
+    /// Every platform's last steps. Something said about one platform goes
+    /// in its own entry, never here: "YouTube will not take sound" was said
+    /// under Facebook, Restream and your own server as well (Windows 4.0.0).
     static let after = [
         "Choose what to show in the Show box. A card with your station name on "
-        + "it is the default and is what most radio shows want. YouTube will not "
-        + "take sound on its own, so something has to be on the screen.",
-        // NOT Windows' "Tick Go live here when I press Control B, so Control B
-        // sends the show to this platform", which its own key split made
-        // false: Command B goes to the video platform whatever is ticked.
-        // Declared in cross_check.py DIVERGENCES.
-        "Command B sends the show to this platform and Option Shift B sends it "
-        + "to your radio station, so there is nothing to tick.",
+        + "it is the default and is what most radio shows want.",
         "Press Check my stream key. It asks the platform whether your key is "
         + "right and tells you what the platform said. It sends no sound and no "
         + "picture, so nothing is broadcast and nothing is posted.",
-        "Press OK, then Command B to go live. Command Shift B tells you what the "
-        + "stream is doing at any time.",
+        "Press OK, then Command B to go live. Command B always goes to your "
+        + "video platform, and Option Shift B to your radio station. Command "
+        + "Shift B tells you what the stream is doing at any time.",
     ]
 
     struct Platform {
         let title: String
+        /// Said after the first of the `after` steps, for this platform only.
+        var show: String = ""
         let beforeYouStart: [String]
         let steps: [String]
         let warning: String
@@ -65,10 +64,12 @@ enum StreamHelp {
     static let platforms: [String: Platform] = [
         "youtube": Platform(
             title: "YouTube",
+            show: "YouTube will not take sound on its own, so something has to be "
+                + "on the screen.",
             beforeYouStart: [
                 "Your channel has to be verified, and you must have had no live "
                 + "streaming restrictions in the last ninety days.",
-                "The FIRST time you ever enable live streaming, YouTube can take "
+                "The first time you ever enable live streaming, YouTube can take "
                 + "up to twenty four hours to switch it on. Do this the day before, "
                 + "not an hour before.",
             ],
@@ -79,7 +80,7 @@ enum StreamHelp {
                 + "so this is a one time job.",
                 "Paste it into Stream key in Drop Deck.",
             ],
-            warning: "PRESSING COMMAND B PUTS YOU LIVE STRAIGHT AWAY. YouTube creates "
+            warning: "Pressing Command B puts you live straight away. YouTube creates "
                    + "the watch page the moment your stream arrives, tells your "
                    + "subscribers, and saves the video to your channel afterwards. "
                    + "There is no preview and nothing to confirm.",
@@ -108,7 +109,7 @@ enum StreamHelp {
                 + "every time and you have to paste a new one before every show.",
                 "Copy the stream key and paste it into Stream key in Drop Deck.",
             ],
-            warning: "Facebook shows you a preview first. NOTHING IS POSTED until you "
+            warning: "Facebook shows you a preview first. Nothing is posted until you "
                    + "press Go Live Now on Facebook's own page, so going live in Drop "
                    + "Deck is safe to try.",
             testing: "Go live in Drop Deck, check the preview appears on Facebook, "
@@ -126,9 +127,9 @@ enum StreamHelp {
                 + "several places at once.",
             ],
             steps: [
-                "Create the RTMP stream on the Restream website FIRST. Drop Deck "
+                "Create the RTMP stream on the Restream website first. Drop Deck "
                 + "cannot do this part for you and the key alone is not enough.",
-                "Copy BOTH the address and the key Restream gives you.",
+                "Copy both the address and the key Restream gives you.",
                 "Paste the address over the one in the Address box. Restream's "
                 + "address can differ by account and by region, so the one filled "
                 + "in is only the usual one.",
@@ -136,7 +137,7 @@ enum StreamHelp {
             ],
             warning: "Whether anybody sees this is up to you: Restream sends it on to "
                    + "whichever channels you have switched on there.",
-            testing: "Turn every channel OFF in Restream first. The stream then "
+            testing: "Turn every channel off in Restream first. The stream then "
                    + "reaches Restream and goes no further, which makes this the "
                    + "safest way to test the whole thing end to end without anybody "
                    + "seeing it.",
@@ -228,15 +229,16 @@ enum StreamHelp {
          + "twenty four hours. On Facebook nothing is posted at all until you "
          + "press Go Live Now, so a preview and no post is Facebook working "
          + "normally."),
-        // The second sentence is NOT Windows'. "with a dot beside the one
-        // Control B will use" and "the Go live here when I press Control B
-        // box" were made false by Windows' own key split: Control B always
-        // goes to the video platform. Declared in cross_check.py DIVERGENCES.
+        // The box's NAME is the Mac's own: Windows still calls it "Go live
+        // here when I press Control B", which its own key split made untrue.
+        // Declared in cross_check.py DIVERGENCES.
         ("Command B goes to the wrong place",
-         "Command B goes to your video platform and Option Shift B goes to your "
-         + "radio station. On air, Streaming location shows both, with a dot "
-         + "beside the one you last went live to, and the Streaming location is "
-         + "this platform box on the Video streaming page is the same setting."),
+         "Command B always goes to your video platform and Option Shift B to "
+         + "your radio station, whatever else is set. On air, Streaming location "
+         + "shows both, with a dot beside the one used last, and that is the one "
+         + "Command Shift B tells you about while you are off air. The Streaming "
+         + "location is this platform box on the Video streaming page moves the "
+         + "same dot."),
         ("It says I am on air and I am not sure anything is going out",
          "Press Command Shift B. It says how long you have been on air and, if "
          + "nothing has left the machine yet, it says that too. Nothing going out "
@@ -251,7 +253,9 @@ enum StreamHelp {
         if !spec.beforeYouStart.isEmpty {
             out.append(("Before you start", spec.beforeYouStart))
         }
-        out.append(("Setting it up", before + spec.steps + after))
+        var last = after
+        if !spec.show.isEmpty { last[0] = "\(last[0]) \(spec.show)" }
+        out.append(("Setting it up", before + spec.steps + last))
         out.append(("What happens when you go live", [spec.warning]))
         out.append(("Trying it safely", [spec.testing]))
         out.append(("Picture quality", [spec.bitrate]))

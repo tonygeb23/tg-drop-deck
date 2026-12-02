@@ -160,4 +160,31 @@ for server, host in (("youtube", "rtmps://a.rtmps.youtube.com/live2/k"),
             out.append("order|%s|%s|%d|%d" % (server, titles, vb, len(pf.notes)))
             for note in pf.notes:
                 out.append("  note|%s|%s|%s" % (note.level, note.fix, note.text))
+# ------------------------------------------------------------ held keys ---
+# Windows 4.0.0: a kept key goes only to the server it was saved for.
+for held in ("another host", "not tied"):
+    for host in ("", "rtmp://new.example/live/KEY",
+                 "rtmps://a.rtmps.youtube.com/live2"):
+        for tied in ("", "rtmps://old.example/live"):
+            s = {"host": host, "key_held": held, "key_tied_to": tied}
+            out.append("held|%s|%s|%s|%s"
+                       % (held, host, tied, P.held_key_sentence(s)))
+for host in ("", "rtmp://new.example/live/KEY"):
+    out.append("unconfirmed|%s|%s"
+               % (host, P.unconfirmed_key_sentence({"host": host})))
+for held, unconfirmed, password in (("another host", False, ""),
+                                    ("not tied", False, ""),
+                                    ("", True, "secret")):
+    s = {"server": "rtmp", "host": "rtmp://new.example/live", "mount": "",
+         "name": "", "password": password, "format": "aac", "bitrate": 128,
+         "picture": C.PICTURE_CARD, "picture_file": "", "camera": "",
+         "video_width": 1280, "video_height": 720, "video_fps": 30,
+         "video_bitrate": 2500, "key_held": held,
+         "key_tied_to": "rtmp://old.example/live",
+         "key_unconfirmed": unconfirmed}
+    b = Board(C.LIVE_TO_VIDEO, "rtmp", True, True)
+    pf = P.check(s, b)
+    out.append("keyorder|%s|%s|%d" % (held, unconfirmed, len(pf.notes)))
+    for note in pf.notes:
+        out.append("  note|%s|%s|%s" % (note.level, note.fix, note.text))
 print("\n".join(out))

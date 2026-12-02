@@ -298,7 +298,8 @@ extension SelfTest {
         check("and never puts the whole key on screen",
               !quiet.contains(key) && quiet.contains("ijkl"), quiet)
         let outcomes: [StreamKeyCheck.Outcome] = [.accepted, .refused, .noServer, .noRoute,
-                                                   .noTLS, .noAnswer, .noKey, .badAddress]
+                                                   .noTLS, .badCertificate, .noAnswer,
+                                                   .noKey, .badAddress]
         var bad: [String] = []
         for outcome in outcomes {
             for server in ["youtube", "facebook", "restream", "rtmp"] {
@@ -386,7 +387,9 @@ extension SelfTest {
         check("the words are Windows' REFUSED, in Windows' order",
               Retry.refusedWords == ["password", "no mount point by that name", "stream key",
                                      "there is no stream key", "there is no server address",
-                                     "not an rtmp one", "no sound ever reached"])
+                                     "not an rtmp one", "no sound ever reached",
+                                     "certificate could not be checked",
+                                     "streaming is missing"])
 
         // And on the real radio streamer, against a server on this machine
         // that answers 403 to every connection: it tries again rather than
@@ -428,13 +431,14 @@ extension SelfTest {
               MainWindow.airStatus(radio: .live, video: .live) == "ON AIR, RADIO AND VIDEO"
                 && MainWindow.airStatus(radio: .live, video: .retrying)
                     == "RADIO ON AIR, VIDEO OFF AIR, TRYING AGAIN")
-        check("a microphone kept off the air is warned about on a video broadcast",
-              MainWindow.micOffAirNote(sendMic: false, streaming: true, recording: false)
-                == "Your microphone is NOT going to the stream. "
-                 + "Preferences, Streaming, put the microphone on the air")
+        let off = MainWindow.micOffAirReason(sendMic: false, soloed: nil)
+        check("a microphone kept off the air is warned about on a video broadcast, with why",
+              MainWindow.micOffAirNote(reason: off, streaming: true, recording: false)
+                == "Your microphone is NOT going to the stream: Send my microphone is off. "
+                 + "Preferences, Microphone turns it on")
         check("and not when it is going out",
-              MainWindow.micOffAirNote(sendMic: true, streaming: true, recording: true) == nil
-                && MainWindow.micOffAirNote(sendMic: false, streaming: false, recording: false) == nil)
+              MainWindow.micOffAirNote(reason: "", streaming: true, recording: true) == nil
+                && MainWindow.micOffAirNote(reason: off, streaming: false, recording: false) == nil)
 
         // W384-16. The two sentences, and when.
         check("no silence is said inside the limit",

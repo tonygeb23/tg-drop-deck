@@ -55,6 +55,9 @@ enum StreamKeyCheck {
         case noServer = "no-server"
         case noRoute = "no-route"
         case noTLS = "no-tls"
+        /// The server's certificate did not check out, so the key was never
+        /// sent. Windows' `BAD_CERT`.
+        case badCertificate = "bad-certificate"
         case noAnswer = "no-answer"
         case badAddress = "bad-address"
         case noKey = "no-key"
@@ -181,6 +184,8 @@ enum StreamKeyCheck {
             switch error {
             case .notFound: return finished(Result(.noServer, detail: "\(error)", stage: .open), client)
             case .insecure: return finished(Result(.noTLS, detail: "\(error)", stage: .open), client)
+            case .certificate:
+                return finished(Result(.badCertificate, detail: "\(error)", stage: .open), client)
             default: return finished(Result(.noRoute, detail: "\(error)", stage: .open), client)
             }
         } catch {
@@ -393,6 +398,13 @@ enum StreamKeyCheck {
         case .noTLS:
             return "Reached \(name) but the secure connection failed. Something on your "
                  + "network may be blocking it."
+        case .badCertificate:
+            // The same words going live uses (RTMPError.certificateRefused),
+            // so the button and Command+B say one thing about one server. And
+            // it says the KEY is not the problem.
+            return "The server's certificate could not be checked, so your stream key was "
+                 + "not sent and nothing was broadcast. The key may be fine: something on "
+                 + "this network may be answering in place of \(name)."
         case .noKey:
             return "There is no stream key. Get my stream key opens the page where "
                  + "yours is."

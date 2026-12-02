@@ -35,6 +35,8 @@ protocol PlaylistViewDelegate: AnyObject {
     /// already said its new state, so this only writes it down.
     func playlistTickClicked(_ row: Int)
     func playlistRemove(_ row: Int)
+    /// The cursor moved to another row, which forgets a waiting Delete.
+    func playlistCursorMoved()
     func playlistMove(_ row: Int, by offset: Int)
     func playlistMoveToEdge(_ row: Int, top: Bool)
     func playlistTickAll(_ ticked: Bool)
@@ -498,6 +500,7 @@ final class PlaylistView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         cuePointCache = nil
+        delegate?.playlistCursorMoved()
     }
 
     // --------------------------------------------------------------- actions ---

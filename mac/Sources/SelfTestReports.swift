@@ -302,8 +302,9 @@ extension SelfTest {
         check("nothing chosen is the default, which is never missing",
               MicDiag.missing(chosenUID: nil, chosenName: nil, isPresent: present) == nil)
         check("the default standing in is said, in Windows' words",
-              "Microphone on, MacBook Microphone. Music ducked" + MicDiag.fellBack("Desk mic")
-              == "Microphone on, MacBook Microphone. Music ducked. Your chosen microphone, "
+              MainWindow.micOnLine(name: "MacBook Microphone", lastNamed: "MacBook Microphone",
+                                   missing: "Desk mic", keptOut: "", ducking: true).line
+              == "Mic on, MacBook Microphone. Music ducked. Your chosen microphone, "
                  + "Desk mic, is not plugged in, so this is the system default")
         check("and when even that fails",
               MicDiag.failureLine(reason: MicDiag.gone, missing: "Desk mic")

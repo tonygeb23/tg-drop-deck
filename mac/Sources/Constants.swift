@@ -14,7 +14,7 @@ import Foundation
 
 enum C {
     static let appName = "TG Drop Deck"
-    static let appVersion = "3.10.0"
+    static let appVersion = "4.0.1"
     static let vendor = "TG Studios"
     static let tagline = "An accessible soundboard for podcasts, radio and live shows."
 
@@ -478,6 +478,46 @@ enum C {
         "youtube": "rtmps://b.rtmps.youtube.com:443/live2?backup=1",
     ]
 
+    /// The SECURE addresses above. A stream key kept before keys were tied to
+    /// the server they are for (3.10.0 and earlier on the Mac) is handed only
+    /// to one of these, and tied to it the first time. See `Secrets.keyFor`.
+    /// **Never a plain rtmp one**: Restream's published address is rtmp://,
+    /// so an untied YouTube key would go to it in the clear. Windows'
+    /// `RTMP_PLATFORM_INGESTS`, in the same order.
+    static let rtmpPlatformIngests: [String] =
+        (["youtube", "facebook", "restream"].compactMap { rtmpIngest[$0] }
+         + ["youtube"].compactMap { rtmpIngestBackup[$0] })
+        .filter { $0.lowercased().hasPrefix("rtmps://") }
+
+    /// How long a video server has to answer before it is given up on, the
+    /// whole conversation. `STREAM_TIMEOUT` on Windows, and the same number
+    /// Check my stream key already uses.
+    static let streamTimeout = 10.0
+
+    /// THE SOUND COMES FIRST (Windows 4.0.1). While more than this much show
+    /// is waiting on the bus, pictures give way to it, and a picture still
+    /// goes out at least every `rtmpShedKeepSeconds` so the screen keeps
+    /// moving. `RTMP_SHED_SECONDS` and `RTMP_SHED_KEEP_SECONDS`.
+    static let rtmpShedSeconds = 0.1
+    static let rtmpShedKeepSeconds = 0.5
+
+    /// Pictures given way to the sound before the presenter is told, once a
+    /// show: three seconds' worth at 30 fps. `RTMP_BUSY_SAY_PICTURES`.
+    static let rtmpBusySayPictures = 90
+
+    /// Audio waiting to be sent, past which the link is not keeping up, how
+    /// long it has to stay behind before that is said, and how long before it
+    /// is said again. `STREAM_BEHIND_SECONDS`, `_FOR` and `_AGAIN`. The last
+    /// is also the quiet minute after which losing audio is said again.
+    static let streamBehindSeconds = 1.0
+    static let streamBehindFor = 5.0
+    static let streamBehindAgain = 60.0
+
+    /// Below this share of the stream thread's time spent writing to the
+    /// network, a stream that is behind is short of processor, not
+    /// connection. `STREAM_NETWORK_SHARE`.
+    static let streamNetworkShare = 0.5
+
     /// WHAT HAPPENS WHEN YOU CONNECT, which is not the same on the two
     /// platforms and is the most important thing about this feature.
     ///
@@ -745,6 +785,18 @@ enum C {
     /// Where a pre-flight note sends somebody who wants to put it right.
     static let fixAudio = "audio"
     static let fixVideo = "video"
+    /// Windows' FIX_MIC and FIX_SOURCE_CONTROL: the microphone kept out of
+    /// what goes out is put right where the reason was made, the Microphone
+    /// page for Send my microphone and Source control for a solo.
+    static let fixMic = "mic"
+    static let fixSourceControl = "source control"
+
+    /// Windows' DELETE_ON_AIR_WINDOW_MS, in seconds: how long a first Delete
+    /// on the track on air waits for the second.
+    static let deleteOnAirWindowSeconds: TimeInterval = 10
+    /// Windows' SEARCH_COUNT_DELAY_MS, in seconds: the match count is said
+    /// this long after typing in Search sounds stops.
+    static let searchCountDelaySeconds: TimeInterval = 0.4
 
     // ------------------------------------------------------------- fonts ---
 

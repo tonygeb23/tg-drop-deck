@@ -62,6 +62,12 @@ enum Retry {
         "there is no server address",
         "not an rtmp one",
         "no sound ever reached",
+        // A server that cannot prove who it is will not prove it on the next
+        // attempt either. See RTMPError.certificateRefused.
+        "certificate could not be checked",
+        // Never said on a Mac, where the streaming parts are system
+        // frameworks, and kept so the list stays Windows' word for word.
+        "streaming is missing",
     ]
 
     /// A refusal, sorted by what it says: fatal when it names something

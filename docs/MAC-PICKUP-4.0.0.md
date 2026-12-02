@@ -1,5 +1,7 @@
 # Mac pickup for Drop Deck for Windows 4.0.0
 
+**Mac status:** Everything here done on the Mac in Mac 4.0.1, 2 December 2026, except the voice plugin rule (the Mac hosts no plugins). Not released until Tony says so.
+
 What the Windows major release of 24 November 2026 changed that the Mac copy
 probably needs. Written on Windows, which does not touch `mac/`: every line
 here is for whoever next works on the Mac, to judge against the Mac's own

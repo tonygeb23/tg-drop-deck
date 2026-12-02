@@ -21,6 +21,7 @@ extension SelfTest {
         testCheckMyStreamKeyButton()
         testNoDisabledButtons()
         testTwoKeysHelp()
+        runSpeechChecks()
     }
 
     // ------------------------------------------------------------- the keys ---
@@ -98,17 +99,17 @@ extension SelfTest {
 
     private func testAirMenuTitles() {
         out.append("")
-        out.append("Two On air items, each Come off air only when its own streamer is on (N1)")
+        out.append("Two On air items, each going off air only when its own streamer is on (N1)")
 
         let off = OnAir.menuTitles(videoOn: false, radioOn: false)
         check("off air they say where each one goes",
               off.video == "Go live on video" && off.radio == "Go live on radio")
         let video = OnAir.menuTitles(videoOn: true, radioOn: false)
         check("on video, only the video item offers to come off",
-              video.video == "Come off air" && video.radio == "Go live on radio")
+              video.video == "Go off air from video" && video.radio == "Go live on radio")
         let radio = OnAir.menuTitles(videoOn: false, radioOn: true)
         check("on radio, only the radio item offers to come off",
-              radio.video == "Go live on video" && radio.radio == "Come off air")
+              radio.video == "Go live on video" && radio.radio == "Go off air from radio")
         check("the feedback report knows a video broadcast is streaming (N2)",
               OnAir.streaming(audio: false, video: true)
               && OnAir.streaming(audio: true, video: false)
@@ -141,10 +142,15 @@ extension SelfTest {
 
         let status = OnAir.offAirStatus(liveTo: C.liveToAudio, summary: "Blindside Radio")
         check("Command Shift B off air names the key that would really go there",
-              status == "Off air. Option Shift B would go to Blindside Radio", status)
+              status == "Off air. Option Shift B goes live to Blindside Radio", status)
         check("and Command B for the video platform",
               OnAir.offAirStatus(liveTo: C.liveToVideo, summary: "YouTube Live")
-              == "Off air. Command B would go to YouTube Live")
+              == "Off air. Command B goes live to YouTube Live")
+        let stopped = OnAir.offAirStatus(liveTo: C.liveToVideo, summary: "YouTube Live",
+                                         firstStop: "There is no stream key for this station")
+        check("and when something stops it, would go to, but, the first stop lowered",
+              stopped == "Off air. Command B would go to YouTube Live, but there is no "
+                + "stream key for this station", stopped)
 
         let loaded = OnAir.setupLoaded(label: "Blindside", liveTo: C.liveToAudio,
                                        summary: "Blindside Radio, x/live", otherKind: true)
@@ -197,8 +203,11 @@ extension SelfTest {
         check("a server with no label says the host alone",
               goes("", "rtmp://h.example/app/k") == "h.example",
               goes("", "rtmp://h.example/app/k"))
-        check("the channel name with no platform is the channel alone",
-              goes("", "rtmp://h.example/app/k", channel: "My Show") == "My Show")
+        // Windows 4.0.0: the address is said whenever it is not the
+        // platform's own, so a channel with no platform names its server.
+        check("the channel name with no platform says the server it goes to",
+              goes("", "rtmp://h.example/app/k", channel: "My Show") == "My Show, h.example",
+              goes("", "rtmp://h.example/app/k", channel: "My Show"))
         check("the radio destination still says the radio station",
               goes("icecast", "radio.example.com", video: false)
               == "Blindside Radio, radio.example.com/live")
@@ -424,8 +433,8 @@ extension SelfTest {
         let wrong = StreamHelp.trouble.first { $0.what == "Command B goes to the wrong place" }?
             .fix ?? ""
         check("the wrong place entry names both keys and no dot for Command B",
-              wrong.hasPrefix("Command B goes to your video platform and Option Shift B goes "
-                              + "to your radio station")
+              wrong.hasPrefix("Command B always goes to your video platform and Option "
+                              + "Shift B to your radio station")
               && !wrong.contains("the one Command B will use"), wrong)
     }
 }

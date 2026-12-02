@@ -83,11 +83,19 @@ final class Confidence: RunningSource {
     private(set) var peak: Float = 0
     private(set) var on = false
     private let ring: AudioRing
+    /// The send's rate, which is not necessarily the monitor card's.
+    /// `SourceGroup.readMonitor(frames:rate:into:)` converts it on the way in.
+    private(set) var outputRate: Double
 
     var isRunning: Bool { on }
 
-    init(frames: Int) {
-        ring = AudioRing(frames: max(256, frames))
+    /// The ring keeps a fill target, Windows 4.0.1: the send writes a deep
+    /// block at a time and the monitor reads about 480 frames, on two clocks,
+    /// and with no target 84 reads in ten minutes came up short with the
+    /// clocks 100 ppm apart, each one a gap in what you were checking.
+    init(frames: Int, rate: Double = C.defaultSampleRate) {
+        outputRate = rate
+        ring = AudioRing(frames: max(256, frames), rate: rate)
         var c = SourceConfig()
         c.id = "dropdeck.send.confidence"
         c.name = "The send"
@@ -167,6 +175,9 @@ final class Send {
     private var output: DeviceOutput?
     private var scratch: UnsafeMutablePointer<Float>
     private var capacity = 8192
+    /// The on air sound, the send's own, at the send card's rate: the mix
+    /// minus is processed on its own, after both sums are finished.
+    private var onAir: ProgramChain
 
     init(deviceUID: String?, gainDB: Float = 0, openStream: Bool = true,
          primeSeconds: Double? = nil) {
@@ -179,10 +190,11 @@ final class Send {
             .flatMap { AudioDevices.nominalRate($0) } ?? C.defaultSampleRate
         sampleRate = rate
         bus = AirBus(sampleRate: rate, seconds: C.sendRingSeconds)
-        confidence = Confidence(frames: Int(rate * C.sendMonitorSeconds))
+        confidence = Confidence(frames: Int(rate * C.sendMonitorSeconds), rate: rate)
         self.primeSeconds = primeSeconds ?? C.sendPrimeSeconds
         primeFrames = Int(rate * self.primeSeconds)
         scratch = .allocate(capacity: capacity * 2)
+        onAir = ProgramChain(samplerate: rate)
         if openStream { start() }
     }
 
@@ -223,8 +235,13 @@ final class Send {
             bus = AirBus(sampleRate: sampleRate, seconds: C.sendRingSeconds)
             primeFrames = Int(sampleRate * primeSeconds)
             let hearing = confidence.on
-            confidence = Confidence(frames: Int(sampleRate * C.sendMonitorSeconds))
+            confidence = Confidence(frames: Int(sampleRate * C.sendMonitorSeconds),
+                                    rate: sampleRate)
             if hearing { confidence.start() }
+        }
+        // A new card rate is a new chain, made here and never in the callback.
+        if abs(onAir.samplerate - sampleRate) > 0.5 {
+            onAir = ProgramChain(samplerate: sampleRate)
         }
         lastError = nil
         return true
@@ -283,6 +300,7 @@ final class Send {
         if gain != 1 {
             for i in 0..<count { out[i] *= gain }
         }
+        onAir.process(out, frames: frames)
         for i in 0..<count { p = max(p, abs(out[i])) }
         peak = p
         confidence.offer(out, frames: frames)

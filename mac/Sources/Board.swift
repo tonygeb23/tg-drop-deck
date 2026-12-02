@@ -32,6 +32,13 @@ final class Board {
         }
     }
     var dirty = false
+    /// Nobody has given this board a name yet: File, New, the demo pack, an
+    /// import and a first run each get a home of their own in the settings
+    /// folder, and Command S asks where to save it instead. Windows'
+    /// `never_named`, in the FILE, so it is still known after a restart.
+    /// Read as true only for a board in the settings folder (`read`): a Save
+    /// As anywhere else is a place somebody chose, whatever the file says.
+    var neverNamed = false
 
     /// What `findBeside` repaired by guessing. See `Guesses`.
     var guessed = Guesses()
@@ -53,6 +60,15 @@ final class Board {
     var playlistVolume: Float = C.defaultPlaylistVolume
     var ducking = true
     var duckDB: Float = C.defaultDuckDB
+    /// The sound Windows 4.0.0 added. ON for a new board, the demo and a first
+    /// start; a board loaded without the keys keeps the sound it had. Loaded,
+    /// saved and copied in BoardSound.swift.
+    var talkDuck = false
+    var talkDuckDB = C.defaultTalkDuckDB
+    var onAirOn = true
+    var onAirEven = C.defaultOnAirEven
+    var onAirCeilingDB = C.defaultOnAirCeilingDB
+    var matchLoudness = true
     var bedFadeIn = C.fadeInBed
     var bedFadeOut = C.fadeOutBed
 
@@ -94,9 +110,16 @@ final class Board {
     var micOutputUID: String?
     var micGainDB: Float = C.defaultMicGainDB
     var micMonitor = false
-    var micChannel: MicChannel = .mix
+    /// "voice" for a new board, the demo and a first start; a board loaded
+    /// without the key keeps "mix", what it always sent. See `BoardSound`.
+    var micChannel: MicChannel = .voice
     var voiceOn = true
     var voiceSettings: [String: Double] = MicChain.defaults
+    /// What `voice_settings` holds that the Mac's chain does not: a Windows
+    /// plugin (`plugin`, `plugin_values`) and any parameter this build does
+    /// not know. Written back beside the chain, so a Mac save never takes a
+    /// Windows voice away (board audit, item 8).
+    private var voiceExtra: [String: Any] = [:]
 
     // ------------------------------------------------------------ streaming ---
     var stream = StreamSettings()
@@ -210,6 +233,10 @@ final class Board {
 
     /// Everything in the saved file this build did not recognise.
     private var unknown: [String: Any] = [:]
+
+    /// One of those, read for what it says: the Windows copy's card names,
+    /// for the sentences in MainWindowCards. Never written through.
+    func keptKey(_ key: String) -> Any? { unknown[key] }
 
     init() {
         slots = (0..<C.totalSlots).map { index in
@@ -371,7 +398,10 @@ final class Board {
         d["mic_monitor"] = micMonitor
         d["mic_channel"] = micChannel.rawValue
         d["voice_on"] = voiceOn
-        d["voice_settings"] = voiceSettings
+        var voice = voiceExtra
+        for (key, value) in voiceSettings { voice[key] = value }
+        d["voice_settings"] = voice
+        d["never_named"] = neverNamed
         d["global_hotkeys_on"] = globalHotkeysOn
         d["playlist_monitor_only"] = playlistMonitorOnly
         d["sources"] = sources.map { $0.toDict() }
@@ -435,6 +465,7 @@ final class Board {
         // The device NAME in the Windows shape, so that copy can still match
         // on it and so a board is readable by a person.
         d["device_name"] = deviceName as Any? ?? NSNull()
+        saveSound(into: &d)
         return d
     }
 
@@ -682,8 +713,16 @@ final class Board {
         }
         guard let dict = raw as? [String: Any] else { return .failure(.notRecognised) }
         let board = Board.from(dict: dict, relativeTo: (path as NSString).deletingLastPathComponent)
+        if Board.isShippedDemo(path) { board.freshSound(dict) }
         board.path = path
         board.disk = .stamp(stamp)
+        // Only a board in the settings folder can be one the app gave a home
+        // that nobody has named; anywhere else somebody chose the place.
+        // Windows' rule, `is True` included: only a real JSON true counts.
+        let flag = dict["never_named"] as? NSNumber
+        board.neverNamed = flag.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue }
+            ?? false
+        board.neverNamed = board.neverNamed && Board.inConfigDir(path)
         // A board carried to another computer usually has its sounds right
         // beside it. Looked for before anybody is asked to relink by hand,
         // bounded, and never written down. Counted as what stopped being
@@ -724,9 +763,10 @@ final class Board {
             "split_corner", "text_places", "colour_background", "colour_text",
             "colour_accent", "vision_provider", "vision_model",
             "video_width", "video_height", "video_fps", "video_bitrate",
-            "framing_level",
+            "framing_level", "never_named",
         ]
         b.unknown = dict.filter { !known.contains($0.key) }
+        b.loadSound(dict)
 
         if let v = dict["sfx_volume"] as? Double { b.sfxVolume = Float(min(1, max(0, v))) }
         if let v = dict["bed_volume"] as? Double { b.bedVolume = Float(min(1, max(0, v))) }
@@ -757,13 +797,14 @@ final class Board {
             b.recordFormat = v
         }
         if let v = dict["record_bitrate"] as? Int { b.recordBitrate = v }
-        b.recordFolder = dict["record_folder"] as? String
+        // Windows writes "" for none, and an export always does.
+        b.recordFolder = Board.someText(dict["record_folder"])
         if let v = dict["stop_presses"] as? Int {
             b.stopPresses = min(C.maxStopPresses, max(C.minStopPresses, v))
         }
         if let v = dict["stop_fade"] as? Bool { b.stopFade = v }
-        b.lastSoundDir = dict["last_sound_dir"] as? String
-        b.lastPlaylistDir = dict["last_playlist_dir"] as? String
+        b.lastSoundDir = Board.someText(dict["last_sound_dir"])
+        b.lastPlaylistDir = Board.someText(dict["last_playlist_dir"])
 
         b.deviceUID = dict["mac_device_uid"] as? String
         b.deviceName = dict["device_name"] as? String
@@ -785,9 +826,18 @@ final class Board {
             b.micChannel = parsed
         }
         b.voiceOn = dict["voice_on"] as? Bool ?? true
-        if let voice = dict["voice_settings"] as? [String: Double] {
+        // Read as anything, not as numbers only: a Windows board carrying a
+        // plugin failed the whole cast, so the chain went back to the
+        // defaults and the plugin and every value were written over.
+        if let voice = dict["voice_settings"] as? [String: Any] {
             var merged = MicChain.defaults
-            for (k, v) in voice where MicChain.parameter(k) != nil { merged[k] = v }
+            for (k, v) in voice {
+                if MicChain.parameter(k) != nil, let number = Board.voiceNumber(v) {
+                    merged[k] = number
+                } else {
+                    b.voiceExtra[k] = v
+                }
+            }
             b.voiceSettings = merged
         }
         b.globalHotkeysOn = dict["global_hotkeys_on"] as? Bool ?? false
@@ -832,12 +882,22 @@ final class Board {
         b.stream.description = dict["stream_description"] as? String ?? ""
         b.stream.genre = dict["stream_genre"] as? String ?? ""
         b.stream.url = dict["stream_url"] as? String ?? ""
-        b.stream.statsURL = dict["stream_stats_url"] as? String ?? ""
+        // http or https only (Windows 4.0.0): see `Board.webAddress`.
+        b.stream.statsURL = Board.webAddress(dict["stream_stats_url"] as? String ?? "")
         b.stream.isPublic = dict["stream_public"] as? Bool ?? false
         b.stream.sendMic = dict["stream_mic"] as? Bool ?? true
         b.stream.sendTitles = dict["stream_titles"] as? Bool ?? true
         b.titleFormat = TitleFormat.clean(dict["stream_title_format"])
         b.streamStations = cleanStations(dict["stream_stations"])
+        if let folder {
+            b.streamStations = b.streamStations.map { station in
+                var station = station
+                if let p = station["picture_file"] as? String, BoardPaths.isRelative(p) {
+                    station["picture_file"] = BoardPaths.resolve(p, folder: folder)
+                }
+                return station
+            }
+        }
 
         // ------------------------------------------------------- the video ---
         //
@@ -878,6 +938,10 @@ final class Board {
         if b.videoHost.isEmpty {
             b.videoHost = C.rtmpIngest[b.videoServer] ?? ""
         }
+        // YouTube and Facebook go to their own secure ingest whatever the
+        // file says (Windows 4.0.0): a board saying "youtube" and naming
+        // somebody's server sent the user's YouTube key there.
+        b.videoHost = Board.pinnedVideoHost(server: b.videoServer, host: b.videoHost)
         // Whose the board's key is. Recorded when the Mac wrote it; otherwise
         // the platform the board was saved with, which is the one it was
         // typed for.
@@ -892,6 +956,11 @@ final class Board {
         let picture = dict["picture"] as? String ?? ""
         b.picture = C.pictureSources.contains(picture) ? picture : C.pictureCard
         b.pictureFile = dict["picture_file"] as? String ?? ""
+        // An exported board carries its picture beside its sounds, relative
+        // to itself (Windows' `beside`).
+        if let folder, BoardPaths.isRelative(b.pictureFile) {
+            b.pictureFile = BoardPaths.resolve(b.pictureFile, folder: folder)
+        }
         b.pictureClock = dict["picture_clock"] as? Bool ?? false
         b.camera = dict["camera"] as? String ?? ""
         let screen = dict["screen"] as? String ?? ""
@@ -949,6 +1018,7 @@ final class Board {
                 // board's folder, which gave "<folder>/G:\My Drive\...".
                 if let p = slot.filepath, BoardPaths.isRelative(p), let folder {
                     slot.filepath = BoardPaths.resolve(p, folder: folder)
+                    if slot.loudnessFor == p { slot.loudnessFor = slot.filepath }
                 }
                 b.slots[i] = slot
             }
@@ -1094,7 +1164,7 @@ final class Board {
         if let v = station["stream_public"] as? Bool { stream.isPublic = v }
         if let v = station["stream_mic"] as? Bool { stream.sendMic = v }
         if let v = station["stream_titles"] as? Bool { stream.sendTitles = v }
-        if let v = station["stream_stats_url"] as? String { stream.statsURL = v }
+        if let v = station["stream_stats_url"] as? String { stream.statsURL = Board.webAddress(v) }
 
         // The video half, whitelisted the same way the board loader does it.
         //
@@ -1164,6 +1234,9 @@ final class Board {
         // `load_station` does exactly this, and leaves the address empty
         // rather than putting the platform's default back.
         videoHost = Board.rtmpAddress(videoHost)
+        // For the reason in `from(dict:)`: a saved station is the same JSON,
+        // and it must not be the way round that rule.
+        videoHost = Board.pinnedVideoHost(server: videoServer, host: videoHost)
         return true
     }
 
@@ -1392,6 +1465,8 @@ final class Board {
         micChannel = other.micChannel
         voiceOn = other.voiceOn
         voiceSettings = other.voiceSettings
+        voiceExtra = other.voiceExtra
+        neverNamed = other.neverNamed
         stream = other.stream
         titleFormat = other.titleFormat
         streamStations = other.streamStations
@@ -1440,6 +1515,7 @@ final class Board {
         playlist.crossfade = other.playlist.crossfade
         drops.replace(with: other.drops)
         unknown = other.unknown
+        copySound(from: other)
         guessed = other.guessed
         foundBeside = other.foundBeside
         // **The arriving board's own state, never "changed".** This said
@@ -1448,6 +1524,70 @@ final class Board {
         // had touched it, and with the old path still in place after New
         // that save was Siena's lost board.
         dirty = other.dirty
+    }
+
+    /// The studio this board is played in, taken over from `other`: the sound
+    /// cards, the microphone, the send, the sources and whether the
+    /// microphone goes out. Windows' `_carry_studio` and `STUDIO_FIELDS`,
+    /// for a board that brings none of its own (File, New, the demo pack, an
+    /// old bank being imported), so Command N never moves the show onto the
+    /// system default card, drops a call going out of the send, or puts the
+    /// microphone back on a send it had been kept off.
+    ///
+    /// Copies, never shares. `micChannel` is copied as a value, whatever it
+    /// holds.
+    func carryStudio(from other: Board) {
+        deviceUID = other.deviceUID
+        deviceName = other.deviceName
+        bankDevices = other.bankDevices
+        micDeviceUID = other.micDeviceUID
+        micDeviceName = other.micDeviceName
+        micChannel = other.micChannel
+        micGainDB = other.micGainDB
+        micMonitor = other.micMonitor
+        micOutputUID = other.micOutputUID
+        sendOn = other.sendOn
+        sendDeviceName = other.sendDeviceName
+        sendDeviceUID = other.sendDeviceUID
+        sendGainDB = other.sendGainDB
+        sendMinus = other.sendMinus
+        sendMonitor = other.sendMonitor
+        sources = other.sources
+        stream.sendMic = other.stream.sendMic
+        // Windows' halves of naming the same cards, kept for that copy.
+        for key in Board.studioWindowsKeys {
+            if let value = other.unknown[key] { unknown[key] = value }
+            else { unknown.removeValue(forKey: key) }
+        }
+    }
+
+    /// The studio keys only Windows reads, which live in `unknown` here.
+    static let studioWindowsKeys = [
+        "device_hostapi", "bank_devices", "mic_device_hostapi", "mic_output_name",
+        "mic_output_hostapi", "send_device_hostapi",
+    ]
+
+    /// Is `path` a file directly in the settings folder. Windows'
+    /// `in_config_dir`.
+    static func inConfigDir(_ path: String?, configDir: String = Board.configDir()) -> Bool {
+        guard let path, !path.isEmpty else { return false }
+        return samePath((path as NSString).deletingLastPathComponent, configDir)
+    }
+
+    /// Text out of a board file, or nil for none: Windows writes "" where
+    /// the Mac would write null.
+    static func someText(_ value: Any?) -> String? {
+        guard let text = value as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
+    /// A voice chain number out of a board file. A JSON true is not one.
+    static func voiceNumber(_ value: Any) -> Double? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let d = number.doubleValue
+        return d.isFinite ? d : nil
     }
 
     // ---------------------------------------------------- the stream key ---
@@ -1467,10 +1607,9 @@ final class Board {
     /// The key in force for a platform that may not be the board's own yet:
     /// Preferences asks this as the platform popup moves.
     func videoKeyInForce(server: String, host: String) -> String {
-        Board.keyInForce(keychain: Secrets.fetchVideoKey(
-            server: server, host: host, stationName: stream.name),
-            board: videoKey, boardFor: videoKeyOwner,
-            station: Secrets.videoStation(server: server, host: host))
+        // Only a key kept for that server (Windows 4.0.0): see
+        // `videoKeyState` in KeyTies.swift.
+        videoKeyState(server: server, host: host).key
     }
 
     /// Whose the board key is, never empty while there is a key.

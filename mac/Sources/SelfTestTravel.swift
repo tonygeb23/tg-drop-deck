@@ -78,7 +78,8 @@ extension SelfTest {
 
     private func newFiles(_ config: String) -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: config)) ?? [])
-            .filter { $0.hasSuffix(".json") && $0 != "board.json" && $0 != "last_board.json" }
+            .filter { $0.hasSuffix(".json") && $0 != "board.json" && $0 != "last_board.json"
+                      && $0 != BoardFiles.thisComputerFile }
             .sorted()
     }
 

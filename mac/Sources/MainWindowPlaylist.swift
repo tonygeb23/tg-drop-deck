@@ -16,6 +16,16 @@ extension MainWindow: PlaylistViewDelegate {
     /// order: the Loaded line has just said where it is, and a second
     /// sentence would cut it off.
     func showView(_ view: View, quiet: Bool = false) {
+        // Already here, with focus here: say where you are in full rather
+        // than appearing to do nothing, and leave focus alone (Windows
+        // 4.0.1, `show_view`).
+        if view == currentView && viewHasFocus(view) && !quiet {
+            speaker.announceHelp(view == .board
+                ? "Soundboard. \(board.bankName(currentBank)), "
+                  + "\(board.assignedCount(currentBank)) sounds"
+                : "Playlist. \(board.playlist.summary())")
+            return
+        }
         setCurrentView(view)
         let onBoard = view == .board
         bankTabs.isHidden = !onBoard
@@ -30,15 +40,12 @@ extension MainWindow: PlaylistViewDelegate {
                 self.window?.makeFirstResponder(self.playlistView.focusTarget)
             }
         }
-        // It announces even when you were already there. "Already here" would
-        // be wrong, and appearing to do nothing would be worse.
+        // The view and the bank only. Focus is moving as this is said, and
+        // VoiceOver reads the row or the pad it lands on, so the whole
+        // summary on top of that was cut off or cut it off. Pressing the key
+        // again where you are says the summary.
         if quiet { return }
-        if onBoard {
-            speaker.announce("Soundboard. \(board.bankName(currentBank)), "
-                             + "\(board.assignedCount(currentBank)) sounds")
-        } else {
-            speaker.announce("Playlist. \(board.playlist.summary())")
-        }
+        speaker.announce(onBoard ? "Soundboard, \(board.bankName(currentBank))" : "Playlist")
     }
 
     func swapViews() { showView(currentView == .board ? .playlist : .board) }
@@ -177,12 +184,71 @@ extension MainWindow: PlaylistViewDelegate {
                 : "Move to a track first")
             return
         }
-        let name = board.playlist.tracks[row].displayName
+        // The track on the air is the one row Delete asks about, because
+        // removing it stops the music. It asks by wanting a second press
+        // within ten seconds, never with a box (Windows 4.0.1,
+        // `remove_selected`). Every other row goes at once.
+        let track = board.playlist.tracks[row]
+        let onAir = player.isPlaying && player.index == row
+        if onAir && !secondDelete(row) { return }
+        // The second press of two, after the song changed between them.
+        let second = !onAir && stillArmed(row)
+        armedDelete = nil
+        let name = track.displayName
+        if onAir {
+            // Stopped quietly: the sentence below says so.
+            player.stop(fadeOut: stopFadeSeconds(), quiet: true)
+            window?.title = C.appName
+            titlesFollowTrack()
+        }
         board.playlist.tracks.remove(at: row)
+        // A row above the one on air moves it up, and the player and the
+        // row Command Shift L goes to have to follow.
+        if !onAir { player.removed(at: row) }
+        playlistView.onAirRow = player.isPlaying ? player.index : nil
         playlistView.refresh()
         playlistView.select(min(row, board.playlist.count - 1))
-        speaker.announce("Removed \(name)")
+        if onAir {
+            speaker.announce("Removed \(name). The playlist has stopped")
+        } else if second {
+            speaker.announce("Removed \(name)"
+                             + (player.isPlaying ? ". The playlist carries on" : ""))
+        } else {
+            speaker.announceHelp("Removed \(name)")
+        }
         touch()
+    }
+
+    /// Is this the second Delete on the track on the air? If not, says what
+    /// a second one would do and waits for it.
+    private func secondDelete(_ row: Int) -> Bool {
+        if stillArmed(row) { return true }
+        let track = board.playlist.tracks[row]
+        armedDelete = (track, Date())
+        speaker.announce("\(track.displayName) is on air. "
+                         + "Delete again removes it and stops the music")
+        return false
+    }
+
+    /// Is the track at `row` the one a first Delete was about, inside the
+    /// ten seconds.
+    private func stillArmed(_ row: Int) -> Bool {
+        guard let armed = armedDelete, board.playlist.tracks.indices.contains(row)
+        else { return false }
+        return armed.track === board.playlist.tracks[row]
+            && Date().timeIntervalSince(armed.at) <= C.deleteOnAirWindowSeconds
+    }
+
+    /// The cursor went to another row: a Delete waiting for its second
+    /// press is forgotten. Compared by track, so a table reselecting the
+    /// same row as it refreshes forgets nothing.
+    func playlistCursorMoved() {
+        guard let armed = armedDelete else { return }
+        let row = playlistView.selectedRow
+        if !board.playlist.tracks.indices.contains(row)
+            || board.playlist.tracks[row] !== armed.track {
+            armedDelete = nil
+        }
     }
 
     func playlistMove(_ row: Int, by offset: Int) {
@@ -195,6 +261,7 @@ extension MainWindow: PlaylistViewDelegate {
         }
         let track = board.playlist.tracks.remove(at: row)
         board.playlist.tracks.insert(track, at: to)
+        player.resync()
         playlistView.refresh()
         playlistView.select(to)
         speaker.announce("Moved to \(to + 1)")
@@ -206,6 +273,7 @@ extension MainWindow: PlaylistViewDelegate {
         let track = board.playlist.tracks.remove(at: row)
         let to = top ? 0 : board.playlist.count
         board.playlist.tracks.insert(track, at: to)
+        player.resync()
         playlistView.refresh()
         playlistView.select(top ? 0 : board.playlist.count - 1)
         speaker.announce("\(track.displayName) moved to the \(top ? "top" : "end"), "
@@ -373,6 +441,7 @@ extension MainWindow: PlaylistViewDelegate {
             return
         }
         let count = board.playlist.insertDropEvery(path, every: every)
+        player.resync()
         if currentView != .playlist { showView(.playlist) }
         playlistView.refresh()
         playlistView.select(0)
@@ -643,8 +712,10 @@ extension MainWindow: PlaylistViewDelegate {
     /// by hand, carries no durations and every start time in the list depends
     /// on them.
     func measureTails() {
+        // The loudness pass goes with it, everywhere the tags pass is asked for.
+        defer { measureLoudness() }
         let pending = board.playlist.tracks.filter {
-            !$0.isMissing && ($0.tailSilence == nil || $0.duration == nil)
+            !$0.isMissing && ($0.tailSilence == nil || $0.duration == nil || $0.album == nil)
         }
         guard !pending.isEmpty else { return }
         let generation = boardGeneration
@@ -652,7 +723,9 @@ extension MainWindow: PlaylistViewDelegate {
             for track in pending {
                 let path = track.filepath
                 let duration = track.duration ?? AudioFile.probe(path)?.duration
-                let needsTags = track.title == nil || track.artist == nil
+                // The album too, for a track saved before there was one to
+                // read (Windows' background pass does the same).
+                let needsTags = track.title == nil || track.artist == nil || track.album == nil
                 let tags = needsTags ? AudioFile.tags(path) : AudioFile.Tags()
                 // A crossfade is measured from where the MUSIC stops, not where
                 // the file does, and that number is worth measuring once.
@@ -662,6 +735,7 @@ extension MainWindow: PlaylistViewDelegate {
                     if track.duration == nil { track.duration = duration }
                     if track.title == nil { track.title = tags.title }
                     if track.artist == nil { track.artist = tags.artist }
+                    if track.album == nil { track.album = tags.album ?? "" }
                     track.tailSilence = tail
                 }
             }

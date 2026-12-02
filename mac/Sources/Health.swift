@@ -86,6 +86,22 @@ final class HealthWatcher {
               bytesPerPixel: Int = 3, counted: Int = 3,
               rowBytes: Int = 0, moving: Bool = true,
               now: Double? = nil) -> String {
+        frame.withUnsafeBufferPointer {
+            look(bytes: $0, width: width, height: height, bytesPerPixel: bytesPerPixel,
+                 counted: counted, rowBytes: rowBytes, moving: moving, now: now)
+        }
+    }
+
+    /// The same, read in place. The streaming thread hands a locked pixel
+    /// buffer straight in rather than copying the whole frame into an array
+    /// first (Windows 4.0.1, the sound comes first): at 1280 by 720 that copy
+    /// was three and a half megabytes a picture, twice a picture with the
+    /// camera watched as well, on the thread that sends the sound.
+    @discardableResult
+    func look(bytes frame: UnsafeBufferPointer<UInt8>, width: Int, height: Int,
+              bytesPerPixel: Int = 3, counted: Int = 3,
+              rowBytes: Int = 0, moving: Bool = true,
+              now: Double? = nil) -> String {
         guard !frame.isEmpty, width > 0, height > 0,
               counted > 0, counted <= bytesPerPixel else { return "" }
         let stride = rowBytes > 0 ? rowBytes : width * bytesPerPixel
@@ -186,9 +202,10 @@ extension HealthWatcher {
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
         let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let bytes = Array(UnsafeBufferPointer(start: base, count: stride * height))
-        // BGRA, and the alpha is not part of how bright anything is.
-        return look(frame: bytes, width: width, height: height,
+        // In place, never copied: see `look(bytes:)`. BGRA, and the alpha is
+        // not part of how bright anything is.
+        return look(bytes: UnsafeBufferPointer(start: base, count: stride * height),
+                    width: width, height: height,
                     bytesPerPixel: 4, counted: 3, rowBytes: stride,
                     moving: moving, now: now)
     }

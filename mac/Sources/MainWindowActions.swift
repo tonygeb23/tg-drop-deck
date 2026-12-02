@@ -19,9 +19,15 @@ extension MainWindow {
     /// The slot a command acts on: the one a context menu was opened on if
     /// there is one, otherwise the one with focus. A right click does not move
     /// focus, which is why the first case exists.
-    func actionSlot() -> Slot? {
+    ///
+    /// `action` is what the command does to a pad. With the running order in
+    /// front of you, Delete removes the track and properties is its
+    /// crossfade, and the rest say they are for the soundboard (Windows'
+    /// `_focused_action`). See `playlistAnswers`.
+    func actionSlot(_ action: PadAction = .other) -> Slot? {
         if let s = contextSlot { return s }
         if let s = focusedSlot { return s }
+        if playlistAnswers(action) { return nil }
         speaker.announce("Move to a sound button first")
         return nil
     }
@@ -88,7 +94,7 @@ extension MainWindow {
     func assignSound(to slot: Slot) { assign(slot, folder: false) }
 
     func assignToFocused(folder: Bool) {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(folder ? .folder : .assign) else { return }
         assign(slot, folder: folder)
     }
 
@@ -141,12 +147,14 @@ extension MainWindow {
         }
         refreshSlot(slot.index)
         touch()
+        // Measured now, in the background, so its first press is matched.
+        measureLoudness()
     }
 
     // -------------------------------------------------------------- editing ---
 
     func renameFocused() {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(.rename) else { return }
         guard slot.isAssigned else {
             speaker.announce("That slot is empty")
             return
@@ -166,7 +174,8 @@ extension MainWindow {
     }
 
     func levelForFocused() {
-        guard let slot = actionSlot(), slot.isAssigned else {
+        guard let slot = actionSlot(.level) else { return }
+        guard slot.isAssigned else {
             speaker.announce("That slot is empty")
             return
         }
@@ -195,7 +204,7 @@ extension MainWindow {
     }
 
     func clearFocused() {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(.clear) else { return }
         guard slot.isAssigned else {
             speaker.announce("That slot is already empty")
             return
@@ -212,7 +221,7 @@ extension MainWindow {
     }
 
     func removeFocused() {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(.remove) else { return }
         let bank = slot.bank
         let left = board.bankSlots(bank).filter { !$0.hidden }.count
         guard left > 1 else {
@@ -258,7 +267,7 @@ extension MainWindow {
 
     /// The Sounds menu's looping item, for the bed you are on.
     func toggleLoopFocused() {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(.loop) else { return }
         guard slot.isBed else {
             speaker.announce("Looping is for the music beds in bank three")
             return
@@ -285,7 +294,7 @@ extension MainWindow {
     // ----------------------------------------------------------- properties ---
 
     func propertiesForFocused() {
-        guard let slot = actionSlot() else { return }
+        guard let slot = actionSlot(.properties) else { return }
         guard slot.isAssigned else {
             speaker.announce("That slot is empty")
             return
@@ -319,6 +328,7 @@ extension MainWindow {
         let panel = SearchPanel(board: board,
                                 isPlaying: { [weak self] in self?.group.isPlaying(slotIndex: $0) ?? false },
                                 play: { [weak self] index in self?.trigger(index) })
+        panel.speaker = speaker
         guard let chosen = panel.run(over: window) else { return }
         focusSlot(chosen)
     }
@@ -383,6 +393,7 @@ extension MainWindow {
     /// because the new board kept the old one's path and the next save wrote
     /// eighty empty slots over it. See `BoardKeeper.putAway`.
     func newBoard() {
+        if refusedOnAir() { return }
         let had = BoardKeeper.boardSaid(board.path, configDir: keeper.configDir)
         let kept = keeper.hasAFile
         let wasDirty = board.dirty
@@ -394,13 +405,12 @@ extension MainWindow {
         }
         guard putAway() else { return }
         let fresh = Board()
-        // A new board is a new show on the same desk: the sound cards stay,
+        // A new board is a new show in the same studio: the sound cards, the
+        // microphone, the send and the sources stay (Windows' `_carry_studio`),
         // and so does the key scheme, which is about the Mac and not the show.
-        fresh.deviceUID = board.deviceUID
-        fresh.deviceName = board.deviceName
-        fresh.bankDevices = board.bankDevices
+        fresh.carryStudio(from: board)
         fresh.bankScheme = board.bankScheme
-        adopt(fresh, path: nil)
+        let notes = adopt(fresh, path: nil)
         let home = keeper.giveNewHome()
         // What became of the board you had comes BEFORE the description of
         // the new one, because it is the half somebody is waiting to hear.
@@ -410,7 +420,8 @@ extension MainWindow {
         if holds && kept && !wasDirty {
             said += ". \(had) is saved and untouched"
         }
-        speaker.announce(said + ". Eighty empty slots. Command Shift S gives this one a name")
+        speaker.announce(([said + ". Eighty empty slots. Command Shift S gives this one a name"]
+                          + notes).joined(separator: ". "))
     }
 
     /// Before any board takes the open one's place: the timer stopped, and a
@@ -422,6 +433,8 @@ extension MainWindow {
     /// outright would shut somebody out of New and Open for as long as that
     /// lasts.
     func putAway() -> Bool {
+        // None while on air, the same rule as changing station (Windows).
+        if refusedOnAir() { return false }
         stopSaveTimer()
         board.bankScheme = KeyMap.scheme
         guard let outcome = keeper.putAway() else { return true }
@@ -441,7 +454,19 @@ extension MainWindow {
     }
 
     /// Command S. Through the same guard as every other save.
+    ///
+    /// **A board that has never had a name asks for one** (Windows 4.0.1):
+    /// File, New, the demo pack, an import and a first run each keep their
+    /// board in a file of their own in the settings folder, and Command S
+    /// wrote "New board.json" there, a file nobody chose in a folder nobody
+    /// sees. So it is Save board as, as in any Mac program with a document
+    /// that has never been saved. Known from the board's own file, so it
+    /// still holds after a restart.
     func saveBoardNow() {
+        if board.neverNamed {
+            saveBoardAs()
+            return
+        }
         board.bankScheme = KeyMap.scheme
         let outcome = keeper.save()
         if case .saved = outcome { keeper.unstarted = false }
@@ -451,8 +476,12 @@ extension MainWindow {
     func saveBoardAs() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType.json]
-        let words = BoardFiles.boardWords(board.path)
-        panel.nameFieldStringValue = (words == "The board" ? "board" : words) + ".json"
+        // Started in a folder of the user's with a name already in the box,
+        // rather than wherever macOS last was: the folder a board was last
+        // saved in, or Documents. "board" is "Drop Deck board", as Windows.
+        panel.directoryURL = URL(fileURLWithPath: BoardFiles.saveAsFolder(configDir: keeper.configDir),
+                                 isDirectory: true)
+        panel.nameFieldStringValue = BoardExport.defaultName(board.path) + ".json"
         panel.message = "Save this board to a file of its own."
         let answer = panel.runModal()
         Speaker.interfaceClosed()
@@ -462,10 +491,18 @@ extension MainWindow {
         // had a name goes, when it is ours to remove.
         board.bankScheme = KeyMap.scheme
         stopSaveTimer()
-        speak(keeper.saveAs(url.path), quiet: false)
+        let outcome = keeper.saveAs(url.path)
+        if case .saved(let saved) = outcome {
+            // Its name and its folder by their own names, no ".json", no path.
+            speaker.announceHelp("Saved as \(BoardFiles.boardWords(saved)), in "
+                                 + BoardFiles.folderWords(saved))
+        } else {
+            speak(outcome, quiet: false)
+        }
     }
 
     func openBoard() {
+        if refusedOnAir() { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType.json]
         panel.message = "Open a saved board. It becomes the board you are on and saves to its own file."
@@ -481,6 +518,7 @@ extension MainWindow {
     }
 
     func loadDemoPack() {
+        if refusedOnAir() { return }
         guard let demo = AppDelegateDemo.locate() else {
             speaker.announce("The demo pack is not beside the app")
             return
@@ -491,20 +529,22 @@ extension MainWindow {
         }
         guard putAway() else { return }
         // A file of its own, "Demo board", not written until something
-        // changes. It used to land in whatever board was open.
-        guard loadInto(demo, keepPath: false, home: "Demo board") else { return }
+        // changes. It used to land in whatever board was open. The studio
+        // stays, as for a new board.
+        guard loadInto(demo, keepPath: false, home: "Demo board", studioFrom: board) else { return }
     }
 
     /// An old soundboard bank, from the 1.2 app, or a board somebody exported.
     /// It becomes the board you are on, in a file of its own named after it.
     func importOldBank() {
+        if refusedOnAir() { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType.json]
         panel.message = "Import an old soundboard bank."
         let answer = panel.runModal()
         Speaker.interfaceClosed()
         guard answer == .OK, let url = panel.url else { return }
-        guard Board.describeSource(url.path) != nil else {
+        guard let kind = Board.describeSource(url.path) else {
             speaker.announce("That file is not a soundboard bank")
             plainAlert("Cannot import", "That file is not a soundboard bank.")
             return
@@ -512,8 +552,11 @@ extension MainWindow {
         guard putAway() else { return }
         let stem = (url.lastPathComponent as NSString).deletingPathExtension
             .trimmingCharacters(in: .whitespaces)
+        // An old bank knows nothing about sound cards, so it keeps the ones
+        // in use. A Drop Deck board brings its own, as File, Open does.
         guard loadInto(url.path, keepPath: false,
-                       home: stem.isEmpty ? "Imported board" : stem) else { return }
+                       home: stem.isEmpty ? "Imported board" : stem,
+                       studioFrom: kind == "drop deck" ? nil : board) else { return }
         // Unlike an empty board, this one holds something worth keeping.
         touch()
     }
@@ -526,13 +569,15 @@ extension MainWindow {
     /// must never show a box: see `BoardKeeper.comingBack`.
     @discardableResult
     func loadInto(_ path: String, keepPath: Bool, board already: Board? = nil,
-                  home: String = "New board") -> Bool {
+                  home: String = "New board", studioFrom: Board? = nil) -> Bool {
         guard let loaded = already ?? Board.load(path) else {
             speaker.announce("That board could not be read")
             plainAlert("Open failed", "That board could not be opened.")
             return false
         }
-        adopt(loaded, path: keepPath ? path : nil)
+        // A board with no studio of its own takes over the one in use.
+        if let studioFrom { loaded.carryStudio(from: studioFrom) }
+        let notes = adopt(loaded, path: keepPath ? path : nil)
         if keepPath {
             // So the next start opens this board, not board.json. fb40.
             keeper.opened(path)
@@ -540,20 +585,32 @@ extension MainWindow {
         } else {
             keeper.giveNewHome(home)
         }
-        speaker.announce(MainWindow.loadedLine(name: BoardFiles.boardWords(path), board: board))
+        // The board's global hotkeys never registered, because each would
+        // take a key every program needs (Windows 4.0.1). And what this
+        // computer will not do for it (Windows 4.0.0).
+        var said = notes
+        if hotkeys.enabled { said += unsafeHotkeyNotes() }
+        said += secureBoardNotes()
+        speaker.announce(MainWindow.loadedLine(name: BoardFiles.boardWords(path), board: board,
+                                               notes: said))
         return true
     }
 
     /// What the Loaded line says: the board's name WITHOUT ".json", which is
     /// read aloud as "dot json", then what it holds, then what opening it
     /// found and what is still missing. Every kind of sound counts.
-    static func loadedLine(name: String, board: Board) -> String {
+    ///
+    /// **One line**: what `adopt` found to say (sources, the send, global
+    /// hotkeys) goes on the end of it, as Windows' `_load_into` does,
+    /// rather than being said first and cut off by this.
+    static func loadedLine(name: String, board: Board, notes: [String] = []) -> String {
         var line = "Loaded \(name), \(loadedWords(board))"
         if board.foundBeside > 0 { line += ". " + foundBesideSentence(board.foundBeside) }
         let missing = board.missingCount
         if missing > 0 {
             line += ". \(count(missing, "sound")) still missing: File, Relink missing sounds"
         }
+        for note in notes where !note.isEmpty { line += ". " + note }
         return line
     }
 
@@ -597,8 +654,18 @@ extension MainWindow {
     /// values. A setting missing from this list is a setting that silently
     /// survives a File, Open, which is how the running order used to be lost.
     ///
-    /// The sound cards are NOT reopened for the loaded board's device, the same
-    /// as the Windows copy: that is a Preferences change, made deliberately.
+    /// The board's own sound cards and monitor card ARE followed, as Windows
+    /// does from 4.0.0, and only when they really differ: see
+    /// `followBoardCards`, whose sentences `cardSentences()` gives the Loaded
+    /// line.
+    ///
+    /// **The microphone is not closed** (Windows never did): during a send
+    /// call the presenter's voice silently left the call. Its gain, channel,
+    /// monitoring and chain follow the board; the device stays the one open
+    /// until Preferences or Command M moves it.
+    ///
+    /// Returns the sentences worth adding to whatever announces the board,
+    /// so nothing said here is cut off by the Loaded line after it.
     ///
     /// **It does not mark the board changed** (3.10.0). It used to, so every
     /// board that arrived was written out two seconds later, and after File,
@@ -606,13 +673,18 @@ extension MainWindow {
     /// still running was for the board that is leaving, and whoever sent it
     /// away has dealt with that (`putAway`); left running, it fired on the
     /// board arriving.
-    func adopt(_ loaded: Board, path newPath: String?) {
+    @discardableResult
+    func adopt(_ loaded: Board, path newPath: String?) -> [String] {
         stopSaveTimer()
         boardGeneration += 1
+        // A save failure said about the last board says nothing about this one.
+        keeper.failureSaid = false
         group.stopAll(fadeOut: 0.0)
         player.forget()
-        if mic.isOpen { mic.close() }
+        let hotkeysWere = hotkeys.enabled
         if hotkeys.enabled { hotkeys.unregisterAll() }
+        // Mute and solo live on the running sources: carried by name.
+        let carry = sourceCarry()
 
         board.replaceContents(with: loaded)
         if let newPath {
@@ -621,6 +693,9 @@ extension MainWindow {
             // next save would have nothing to compare against.
             board.takeDiskKnowledge(from: loaded)
         }
+        // The board's own sound cards, and what is said about them on the
+        // Loaded line (Windows' `_follow_board_cards`).
+        let cardNotes = followBoardCards()
 
         KeyMap.scheme = board.bankScheme
         speaker.level = board.speechLevel
@@ -633,10 +708,13 @@ extension MainWindow {
         player.warnBeforeEnd = board.warnBeforeEnd
         player.warnSeconds = board.warnSeconds
         for m in group.mixers.values { m.playlistMonitorOnly = board.playlistMonitorOnly }
-        announceSourceTrouble(
-            sourceGroup.replace(with: board.sources, outputRate: group.sampleRate))
+        var notes = cardNotes
+        notes += followBoardSources(carry)
+        notes += followBoardSend()
         if board.globalHotkeysOn { armGlobalHotkeys(announce: false) }
+        notes += hotkeyNotes(wasOn: hotkeysWere)
         group.apply(board)
+        applyOnAir()
         group.warmCache(board)
         DispatchQueue.global(qos: .utility).async { [board] in board.warmFolders() }
         rebuildAllBanks()
@@ -645,6 +723,7 @@ extension MainWindow {
         updateAirMenu()
         updateStatusLine()
         measureTails()
+        return notes
     }
 
     // --------------------------------------------------------------- export ---
@@ -691,7 +770,9 @@ extension MainWindow {
         // The board as it is NOW, read here on the main thread. What a save
         // would write, so a guess from opening it is not exported as a path.
         board.bankScheme = KeyMap.scheme
-        let data = board.restoreGuesses(board.toDict())
+        // Without the passwords, the keys and this computer's own folders:
+        // an export is made to be handed on (`BoardExport.forExport`).
+        let data = BoardExport.forExport(board.restoreGuesses(board.toDict()))
         let paths = BoardExport.soundPaths(board)
         speaker.announce("Exporting \(name)")
         final class Clock: @unchecked Sendable {
@@ -742,6 +823,9 @@ extension MainWindow {
                 said += ". \(MainWindow.count(missing, "sound")) could not be found and "
                     + (missing == 1 ? "was" : "were") + " left out"
             }
+            // Said every time, because an export is made to be handed on and
+            // the person handing it on is entitled to know what is not in it.
+            said += ". Passwords and your own folders were left out"
             speaker.announce(said)
         }
     }

@@ -107,6 +107,15 @@ struct PreflightSettings {
     /// then the platform speaks for itself (W382-04..06).
     var videoName = ""
     var password = ""
+    /// Why a kept video key is not in `password`: it is tied to another
+    /// server, or was kept before keys were tied and this is not a
+    /// platform's own secure address. Windows' `key_held`.
+    var keyHeld: Secrets.KeyHeld?
+    /// The server that key is tied to. Windows' `key_tied_to`.
+    var keyTiedTo = ""
+    /// A key the first start tied to a custom server, which a person has to
+    /// confirm once. Windows' `key_unconfirmed`.
+    var keyUnconfirmed = false
     var format = "mp3"
     var bitrate = 0
     var picture = C.pictureCard
@@ -127,6 +136,9 @@ struct PreflightBoard {
     var videoServer = ""
     var streamMic = true
     var streamTitles = true
+    /// A radio station is set up, so a video stop can say which key goes
+    /// there instead (Windows' `radio_key`, from `stream_host`).
+    var hasRadio = false
     /// The four named places, exactly as board.json stores them.
     var textPlaces: [String: [String: String]] = [:]
 }
@@ -167,15 +179,24 @@ enum Preflighter {
             // not the user's to choose, so naming the platform is enough.
             let platform = StreamServers.serverLabel(settings.server)
             let channel = settings.videoName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !channel.isEmpty && !platform.isEmpty { return "\(channel), on \(platform)" }
-            if !channel.isEmpty { return channel }
+            // **The address is said whenever it is not the platform's own**
+            // (Windows 4.0.0). Mark, 24 November 2026: a board saying
+            // "youtube" and naming his server summarised as "YouTube Live"
+            // while the key went to him.
+            let own = C.rtmpFixedAddress.contains(settings.server) && !host.isEmpty
+                && Secrets.sameHost(host, C.rtmpIngest[settings.server] ?? "")
+            let where_ = own || host.isEmpty ? "" : StreamServers.hostLabel(host)
+            if !channel.isEmpty && !platform.isEmpty {
+                let said = "\(channel), on \(platform)"
+                return where_.isEmpty ? said : "\(said), \(where_)"
+            }
+            if !channel.isEmpty { return where_.isEmpty ? channel : "\(channel), \(where_)" }
             if platform.isEmpty { return StreamServers.hostLabel(host) }
             // YouTube and Facebook have ONE address each and it is not the
             // user's to choose, so the address tells them nothing they can act
             // on and reads as a scary URL on the way to air. A custom server's
             // address is the one useful fact about it, so that one keeps it.
-            if C.rtmpFixedAddress.contains(settings.server) { return platform }
-            return "\(platform), \(StreamServers.hostLabel(host))"
+            return where_.isEmpty ? platform : "\(platform), \(where_)"
         }
         let name = settings.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let where_ = host + settings.mount
@@ -323,17 +344,22 @@ enum Preflighter {
     static func check(settings: PreflightSettings, board: PreflightBoard,
                       audioRunning: Bool = true, micOpen: Bool = false,
                       screenReady: Bool = true, screenReason: String = "",
+                      micKeptOff: String = "",
                       text: TextFitting? = nil) -> Preflight {
         var notes: [PreflightNote] = []
         var lines: [(label: String, value: String)] = []
         let video = board.liveTo == C.liveToVideo
         let page = video ? C.fixVideo : C.fixAudio
         let what = video ? "video platform" : "server"
+        // Command B was the radio key until 3.8.2 and is the video key now,
+        // so a radio presenter pressing it out of habit is stopped by a video
+        // setup they never made. The stop says which key their show goes out on.
+        let radioKey = video && board.hasRadio ? ". For your radio station, press Option+Shift+B" : ""
 
         // ------------------------------------------------------ where it goes
         if settings.host.isEmpty {
             lines.append(("Going to", "nowhere: no \(what) is set up yet"))
-            notes.append(PreflightNote(.stop, "There is no \(what) set up yet", page))
+            notes.append(PreflightNote(.stop, "There is no \(what) set up yet\(radioKey)", page))
         } else {
             lines.append(("Going to", whereItGoes(settings, video: video)))
         }
@@ -354,19 +380,33 @@ enum Preflighter {
         // the line a presenter wants to hear before they start talking, and a
         // warning that only appears when something is broken teaches nobody
         // where to look.
-        if board.streamMic {
+        //
+        // Why, in the same words whatever the reason, as Command M says it:
+        // Send my microphone is off, or a solo keeps the microphone out all
+        // the same. Put it right goes where the reason was made: the
+        // Microphone page for the box, Source control for a solo.
+        if !board.streamMic || !micKeptOff.isEmpty {
+            let why = board.streamMic ? micKeptOff : "Send my microphone is off"
+            lines.append(("Microphone", "NOT going out, \(why)"))
+            notes.append(PreflightNote(.warn, "Microphone: NOT going out, \(why)",
+                                       board.streamMic ? C.fixSourceControl : C.fixMic))
+        } else {
             lines.append(("Microphone", micOpen ? "on the air"
                 : "on the air when you open it, Command+M"))
-        } else {
-            lines.append(("Microphone", "NOT going out"))
-            notes.append(PreflightNote(.warn, "Your microphone is not on the air, so "
-                + "listeners will not hear you at all", C.fixAudio))
         }
 
         // -------------------------------------------------------- the faults
-        if video && settings.password.isEmpty {
-            notes.append(PreflightNote(.stop, "There is no stream key for this station",
-                                       C.fixVideo))
+        if video && settings.keyHeld != nil {
+            // Before "no stream key", which would be untrue: there is one, and
+            // it belongs to another server.
+            notes.append(PreflightNote(.stop, heldKeySentence(settings), C.fixVideo))
+        } else if video && settings.password.isEmpty {
+            notes.append(PreflightNote(.stop, "There is no stream key for this station"
+                                       + radioKey, C.fixVideo))
+        }
+        if video && settings.keyUnconfirmed {
+            // Not a stop: this is the question. Going live is the answer.
+            notes.append(PreflightNote(.warn, unconfirmedKeySentence(settings), C.fixVideo))
         }
         if !video && !settings.host.isEmpty && settings.password.isEmpty {
             // Not a stop: a private Icecast can be set up to want no password,
@@ -398,6 +438,36 @@ enum Preflighter {
             notes.append(PreflightNote(.warn, warning, ""))
         }
         return Preflight(target: board.liveTo, lines: lines, notes: notes)
+    }
+
+    /// Why the station's stream key is not going where Command+B points.
+    /// Windows' `held_key_sentence`, word for word. A key is handed only to
+    /// the server it was kept for, because a board file names its platform and
+    /// its server and either can be somebody else's choice.
+    static func heldKeySentence(_ settings: PreflightSettings) -> String {
+        let label = StreamServers.hostLabel(settings.host)
+        let host = label.isEmpty ? "this server" : label
+        if settings.keyHeld == .forAnotherHost {
+            let tiedLabel = StreamServers.hostLabel(settings.keyTiedTo)
+            let tied = tiedLabel.isEmpty ? "another server" : tiedLabel
+            return "The stream key saved for this station is for \(tied), not \(host), so "
+                 + "it is not being sent there. If \(host) is right, type the key again "
+                 + "on the Video streaming page"
+        }
+        return "The stream key saved for this station was kept before Drop Deck noted "
+             + "which server each key is for, and \(host) is not YouTube's or Facebook's "
+             + "own secure address, so it is not being sent there. If \(host) is right, "
+             + "type the key again on the Video streaming page"
+    }
+
+    /// What the summary says the first time a key tied by the upgrade goes to
+    /// a server that is not a platform's own. Windows' sentence.
+    static func unconfirmedKeySentence(_ settings: PreflightSettings) -> String {
+        let label = StreamServers.hostLabel(settings.host)
+        let host = label.isEmpty ? "this server" : label
+        return "This stream key was kept before Drop Deck noted which server each key "
+             + "is for. Going live sends it to \(host), and from then on it goes there "
+             + "and nowhere else. If that is not your server, stay off air"
     }
 
     /// What the platform itself does the moment the stream connects.

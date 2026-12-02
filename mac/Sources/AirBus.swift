@@ -120,6 +120,8 @@ private final class AirRing {
     var lastSeen: TimeInterval
     var resampler: RTResampler?
     var scratch: [Float]
+    /// The next read comes up from silence: set by a cut. See `AirBus.cut`.
+    var fadeIn = false
 
     init(frames: Int, now: TimeInterval) {
         buffer = [Float](repeating: 0, count: frames * 2)
@@ -140,10 +142,24 @@ final class AirBus {
     /// is told, because silent dropouts are how a stream lies.
     private(set) var dropped = 0
 
-    init(sampleRate: Double, seconds: Double = C.airRingSeconds) {
+    /// What a full ring does with a write. Without `cut` the write overwrites
+    /// the oldest audio, write by write, so a reader that has fallen behind
+    /// reads a splice every ten milliseconds, which is crackle and was the
+    /// sound of Tony's stream on 30 November 2026. With `cut`, a full ring
+    /// throws away half of itself ONCE, oldest first, and fades the next read
+    /// in: one clean gap the presenter is told about, instead of a hundred a
+    /// second. For the stream, the video stream and the two recorders, whose
+    /// reader is an encoder; the send and the monitor keep the old way,
+    /// because their reader is a sound card. Windows 4.0.1.
+    let cut: Bool
+    /// Times a full ring was cut in half.
+    private(set) var cuts = 0
+
+    init(sampleRate: Double, seconds: Double = C.airRingSeconds, cut: Bool = false) {
         self.sampleRate = sampleRate
         self.frames = max(1, Int(sampleRate * seconds))
         self.patience = seconds
+        self.cut = cut
     }
 
     /// Called from an audio callback. Must not block for long and must not
@@ -198,6 +214,13 @@ final class AirBus {
                 dropped += 1
                 return
             }
+            if cut && ring.filled + count > frames {
+                // Half of it, oldest first, in one go. See `cut`.
+                ring.filled = max(0, frames / 2 - count)
+                ring.fadeIn = true
+                dropped += 1
+                cuts += 1
+            }
             let end = ring.write + count
             if end <= frames {
                 (base + ring.write * 2).update(from: source, count: count * 2)
@@ -212,18 +235,32 @@ final class AirBus {
         }
     }
 
-    /// The thinnest ALIVE ring. A ring stays alive until it has been empty for
-    /// longer than one ring length: otherwise an unplugged card pins the whole
-    /// stream at zero for ever.
+    /// The thinnest ALIVE ring.
+    ///
+    /// A ring is alive because somebody WRITES to it. One nobody has written
+    /// to for longer than the ring is long is a card that has been unplugged,
+    /// or a mixer a device change replaced, and it is removed, **whatever is
+    /// left in it**. It used to stay while it held anything at all, so after
+    /// a device change mid stream the old mixer's ring kept a residue smaller
+    /// than a chunk for ever: this stayed under a chunk, the stream or the
+    /// recorder never read, and the silence watch fired. On Windows that was
+    /// a send dead for good, 57.7 per cent of the audio missing, found by Mark
+    /// on 10 September 2026. Dropping the ring also stops the leak of one ring
+    /// per device change. (Freed on whichever thread asked, which is an audio
+    /// callback for the send: once per device change, never per block.)
     func available() -> Int {
         let now = Date().timeIntervalSinceReferenceDate
         lock.lock(); defer { lock.unlock() }
+        dropDeadRings(now)
         var thinnest = Int.max
-        for ring in rings.values {
-            if ring.filled == 0 && now - ring.lastSeen > patience { continue }
-            thinnest = min(thinnest, ring.filled)
-        }
+        for ring in rings.values { thinnest = min(thinnest, ring.filled) }
         return thinnest == Int.max ? 0 : thinnest
+    }
+
+    /// Called with the lock held.
+    private func dropDeadRings(_ now: TimeInterval) {
+        guard rings.values.contains(where: { now - $0.lastSeen > patience }) else { return }
+        rings = rings.filter { now - $0.value.lastSeen <= patience }
     }
 
     /// Sum every card into `out`, which is interleaved stereo and is
@@ -233,19 +270,25 @@ final class AirBus {
         out.update(repeating: 0, count: n * 2)
         let now = Date().timeIntervalSinceReferenceDate
         lock.lock(); defer { lock.unlock() }
+        dropDeadRings(now)
         for ring in rings.values {
-            if ring.filled == 0 && now - ring.lastSeen > patience { continue }
             let take = min(n, ring.filled)
             guard take > 0 else { continue }
             let start = (ring.write - ring.filled + frames * 2) % frames
+            // The first read after a cut comes up from silence, so the gap is
+            // a gap and not a click.
+            let fade = ring.fadeIn ? min(take, max(1, Int(sampleRate * C.ringSpliceSeconds))) : 0
             ring.buffer.withUnsafeBufferPointer { buf in
                 let base = buf.baseAddress!
                 for i in 0..<take {
                     let at = (start + i) % frames
-                    out[i * 2] += base[at * 2]
-                    out[i * 2 + 1] += base[at * 2 + 1]
+                    var g: Float = 1
+                    if i < fade { g = fade > 1 ? Float(i) / Float(fade - 1) : 0 }
+                    out[i * 2] += base[at * 2] * g
+                    out[i * 2 + 1] += base[at * 2 + 1] * g
                 }
             }
+            ring.fadeIn = false
             ring.filled -= take
         }
     }

@@ -107,6 +107,7 @@ def free_port():
 
 def main():
     import mock_rtmp                      # the Windows server, read only
+    import tls_cert                       # a certificate nobody trusts
     from keycheck_servers import Server   # the Mac's own, that say no
 
     problems = []
@@ -313,6 +314,64 @@ def main():
               and any(s.startswith("retrying") for s in result["states"]), result["states"])
         check("on another connection", connections >= 2 and result["attempts"] >= 2,
               "%d connections, %d attempts" % (connections, result["attempts"]))
+
+        print("")
+        print("A server whose certificate does not check out (Windows 4.0.0)")
+        cert, key = tls_cert.make(work)
+        with mock_rtmp.spawn(seconds=10, cert=cert, key=key) as server:
+            base = "rtmps://127.0.0.1:%d/live" % server.port
+            result = run(binary, "keycheck", base, "test")
+            seen = server.finish()
+        check("Check my stream key says BAD CERTIFICATE",
+              result["outcome"] == "bad-certificate", result["outcome"])
+        check("in the sentence that says the key may be fine",
+              result["verdict"].startswith("The server's certificate could not be checked, "
+                                           "so your stream key was not sent")
+              and "answering in place of" in result["verdict"], result["verdict"])
+        check("the server's record says this end refused it",
+              seen.tls.startswith("refused"), seen.tls)
+        check("and not one byte of RTMP arrived",
+              not seen.commands and seen.connections
+              and seen.connections[0].get("received", 0) == 0,
+              "%s, %s" % (seen.commands, seen.connections[:1]))
+        check("nothing was written past the socket, publish least of all",
+              result.get("tags_sent") == 0 and "publish" not in result.get("sent", []),
+              result.get("sent"))
+
+        with mock_rtmp.spawn(seconds=10, cert=cert, key=key, connections=3) as server:
+            base = "rtmps://127.0.0.1:%d/live" % server.port
+            result = run(binary, "video", base, "test", "rtmp", 6)
+            seen = server.finish()
+        check("going live to it is FAILED, not retried",
+              result["final"] == "failed" and result["attempts"] == 1
+              and len(seen.connections) == 1,
+              "%s after %d attempts, %d connections: %s"
+              % (result["final"], result["attempts"], len(seen.connections),
+                 result["states"]))
+        check("saying the certificate, and that the key never left",
+              "certificate could not be checked" in result["detail"]
+              and "never left this machine" in result["detail"], result["detail"])
+
+        print("")
+        print("A server that takes the connection and never answers")
+        with mock_rtmp.spawn(seconds=25, stall=True, connections=2) as server:
+            base = server.url.rsplit("/", 1)[0]
+            result = run(binary, "video", base, "test", "rtmp", 13, timeout=60)
+            server.finish()
+        gave_up = [t for s, t in zip(result["states"], result.get("times", []))
+                   if s.startswith("retrying")]
+        check("the video stream gives the attempt up at about ten seconds",
+              bool(gave_up) and 9.0 <= gave_up[0] <= 12.0,
+              "%s: %s" % (gave_up[:1], result["states"]))
+        check("saying it did not answer",
+              any("did not answer" in s for s in result["states"]), result["states"])
+        with mock_rtmp.spawn(seconds=10, stall=True) as server:
+            base = server.url.rsplit("/", 1)[0]
+            result = run(binary, "stopconnect", base, "test", 1)
+            server.finish()
+        check("coming off air during the connection stops it in under half a second",
+              0 <= result["after_close"] < 0.5,
+              "%.2f s after the hang up: %s" % (result["after_close"], result["error"]))
 
     print("")
     if problems:

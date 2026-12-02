@@ -30,22 +30,25 @@ import Foundation
 /// other is the order most stations and players use, "Garth Brooks - The
 /// Dance", with a plain hyphen.
 ///
-/// **A Mac first feature.** The key is `stream_title_format`; a Windows copy
-/// that saves the board today does not know it and drops it (its `to_dict`
-/// writes only the keys it knows), so the board goes back to the default the
-/// next time Windows saves it. The .cue track list is untouched on purpose:
-/// it has PERFORMER and TITLE as separate fields, so there is nothing to order.
+/// The key is `stream_title_format`, and since Windows 4.0.1 both copies
+/// know it and all three of its values (`C.TITLE_FORMATS`), so a board keeps
+/// its choice whichever machine saves it. The .cue track list is untouched on
+/// purpose: it has PERFORMER and TITLE as separate fields, so there is
+/// nothing to order.
 enum TitleFormat {
     static let titleByArtist = "title_by_artist"
     static let artistTitle = "artist_title"
-    static let all = [titleByArtist, artistTitle]
+    static let artistTitleAlbum = "artist_title_album"
+    static let all = [titleByArtist, artistTitle, artistTitleAlbum]
     static let defaultFormat = titleByArtist
 
     /// What the popup on the Streaming page says, with an example, because
     /// "Title by Artist" alone does not say which of the two words is which.
+    /// Windows' `C.TITLE_FORMAT_LABELS`, word for word.
     static let labels: [String: String] = [
-        titleByArtist: "Title by Artist, as in The Dance by Garth Brooks",
-        artistTitle: "Artist - Title, as in Garth Brooks - The Dance",
+        titleByArtist: "Title by Artist, as in Dancing Queen by Abba",
+        artistTitle: "Artist - Title, as in Abba - Dancing Queen",
+        artistTitleAlbum: "Artist - Title - Album, as in Abba - Dancing Queen - Arrival",
     ]
 
     /// A value off a board file, or the default for anything it is not.
@@ -54,13 +57,27 @@ enum TitleFormat {
         return text
     }
 
-    static func name(title: String?, artist: String?, fallback: String,
+    /// Windows' `playlist.station_title`, rule for rule. A name typed for
+    /// the track is all of it. Title by Artist is the display name. The two
+    /// artist formats join what the file says with a plain hyphen and leave
+    /// out a part it does not say, hyphen and all, so a track with no artist
+    /// is "Title - Album" under the album format. A file with no title tag
+    /// goes by `fallback`, its file name, in every format.
+    static func name(title: String?, artist: String?, album: String? = nil,
+                     typedName: String? = nil, fallback: String,
                      format: String) -> String {
+        let typed = (typedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !typed.isEmpty { return typed }
         let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let a = (artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty && !a.isEmpty {
-            return format == artistTitle ? "\(a) - \(t)" : "\(t) by \(a)"
+        if (format == artistTitle || format == artistTitleAlbum) && !t.isEmpty {
+            var parts = [a, t]
+            if format == artistTitleAlbum {
+                parts.append((album ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return parts.filter { !$0.isEmpty }.joined(separator: " - ")
         }
+        if !t.isEmpty && !a.isEmpty { return "\(t) by \(a)" }
         return t.isEmpty ? fallback : t
     }
 }
@@ -69,6 +86,10 @@ final class Track {
     var filepath: String
     var title: String?
     var artist: String?
+    /// The album, read with the other two, for the third title format.
+    /// Windows' `Track.album`: nil means nobody has looked yet, "" means the
+    /// file does not say.
+    var album: String?
     var duration: Double?
     /// Measured once, on a background pass, and saved with the board.
     /// nil means not measured yet, which is a different answer from zero.
@@ -78,7 +99,14 @@ final class Track {
     var crossfade: Double?
     var enabled = true
     var kind: String = C.trackSong
-    var trimDB: Double = 0.0
+    var trimDB: Double = 0.0 { didSet { trimSet = true } }
+    /// The same rule as a pad's: see `Slot.trimSet` and `LoudnessItem`.
+    var trimSet = false
+    var loudness: Double?
+    var peakDB: Double?
+    var loudnessFor: String?
+    var loudnessStamp: [Int64]?
+    var loudnessVerified = false
     var unknown: [String: Any] = [:]
 
     init(filepath: String) { self.filepath = filepath }
@@ -96,7 +124,10 @@ final class Track {
     /// chosen order (`board.stream_title_format`), or the title or file name
     /// alone when there is no artist. See `TitleFormat`.
     func named(_ format: String) -> String {
-        TitleFormat.name(title: title, artist: artist, fallback: displayName,
+        // A name typed for the track on Windows (`name`) is kept in
+        // `unknown` here and wins there, so it wins here too.
+        TitleFormat.name(title: title, artist: artist, album: album,
+                         typedName: unknown["name"] as? String, fallback: displayName,
                          format: format)
     }
 
@@ -120,10 +151,13 @@ final class Track {
                 duration = info.duration
             }
         }
-        if title == nil || artist == nil {
+        if title == nil || artist == nil || album == nil {
             let tags = AudioFile.tags(filepath)
             if title == nil { title = tags.title }
             if artist == nil { artist = tags.artist }
+            // "" once looked at, so a file with no album tag is not asked
+            // again every time.
+            if album == nil { album = tags.album ?? "" }
         }
         if tailSilence == nil {
             tailSilence = AudioFile.tailSilence(filepath, duration: duration)
@@ -135,12 +169,16 @@ final class Track {
         d["filepath"] = filepath
         d["title"] = title as Any? ?? NSNull()
         d["artist"] = artist as Any? ?? NSNull()
+        d["album"] = album as Any? ?? NSNull()
         d["duration"] = duration as Any? ?? NSNull()
         d["tail_silence"] = tailSilence as Any? ?? NSNull()
         d["crossfade"] = crossfade as Any? ?? NSNull()
         d["enabled"] = enabled
         d["kind"] = kind
         d["trim_db"] = trimDB
+        d["trim_set"] = trimSet
+        for k in Loudness.savedKeys { d.removeValue(forKey: k) }
+        d.merge(Loudness.fields(self)) { _, new in new }
         return d
     }
 
@@ -149,16 +187,21 @@ final class Track {
         let t = Track(filepath: p)
         let known: Set<String> = ["filepath", "title", "artist", "duration",
                                   "tail_silence", "crossfade", "enabled",
-                                  "kind", "trim_db"]
+                                  "kind", "trim_db", "album", "trim_set", "loudness",
+                                  "peak_db", "loudness_checked", "loudness_stamp"]
         t.unknown = data.filter { !known.contains($0.key) }
         t.title = data["title"] as? String
         t.artist = data["artist"] as? String
+        // Text or nothing: anything else means "read the tags again".
+        t.album = data["album"] as? String
         t.duration = data["duration"] as? Double
         t.tailSilence = data["tail_silence"] as? Double
         t.crossfade = data["crossfade"] as? Double
         t.enabled = data["enabled"] as? Bool ?? true
         if let k = data["kind"] as? String { t.kind = k }
         t.trimDB = data["trim_db"] as? Double ?? 0.0
+        t.trimSet = Loudness.trimWasSet(data)
+        Loudness.take(t, from: data)
         return t
     }
 }
@@ -270,7 +313,9 @@ final class Playlist {
         tracks = (data["tracks"] as? [[String: Any]] ?? []).compactMap { row in
             guard let t = Track.fromDict(row) else { return nil }
             if BoardPaths.isRelative(t.filepath), let folder {
+                let measured = t.loudnessFor == t.filepath
                 t.filepath = BoardPaths.resolve(t.filepath, folder: folder)
+                if measured { t.loudnessFor = t.filepath }
             }
             return t
         }
@@ -345,6 +390,7 @@ extension Playlist {
         let tags = AudioFile.tags(path)
         t.title = tags.title
         t.artist = tags.artist
+        t.album = tags.album ?? ""
         return t
     }
 
@@ -398,6 +444,7 @@ extension Playlist {
                 let tags = AudioFile.tags(path)
                 t.artist = tags.artist ?? entry.artist
                 t.title = tags.title ?? entry.title
+                t.album = tags.album ?? ""
             } else {
                 // Nothing to measure. Keep what the file said so the row can
                 // still be read out and recognised.

@@ -337,20 +337,34 @@ extension MainWindow {
         // than none.
         guard name.isEmpty || name != board.stream.name else { return }
         if streamer.isOn || videoStreamer.isOn {
-            speaker.announce(OnAir.comeOffFirst(videoOn: videoStreamer.isOn,
-                                                radioOn: streamer.isOn))
+            // Windows' words for a station picked on air.
+            speaker.announce(MainWindow.stationRefusal(videoOn: videoStreamer.isOn,
+                                                       radioOn: streamer.isOn,
+                                                       liveTo: board.liveTo))
             updateAirMenu()
             return
         }
         let wasVideo = board.liveTo == C.liveToVideo
+        let micWas = board.stream.sendMic
         if board.loadStation(name) {
+            // Turned on into the send's own cable, it is refused the way
+            // Preferences refuses it (LoopGuard).
+            let micLoop = micSendLoops(turningOn: board.stream.sendMic)
+            if !micLoop.isEmpty { board.stream.sendMic = false }
             mic.onAir = board.stream.sendMic
             touch()
             let report = preflight()
             let label = Board.stationLabel(name, at: board.stationNames.firstIndex(of: name) ?? 0)
-            speaker.announce(OnAir.setupLoaded(
+            var said = OnAir.setupLoaded(
                 label: label, liveTo: board.liveTo, summary: report.summary(),
-                otherKind: wasVideo != (board.liveTo == C.liveToVideo)))
+                otherKind: wasVideo != (board.liveTo == C.liveToVideo))
+            if !micLoop.isEmpty { said += ". " + MainWindow.loopWords(micLoop) }
+            // The station carries Send my microphone, which decides the
+            // stream, the recordings and the send, so a change is said.
+            if board.stream.sendMic != micWas {
+                said += ". " + MainWindow.stationMicWords(board.stream.sendMic)
+            }
+            speaker.announce(said)
         }
         updateAirMenu()
     }

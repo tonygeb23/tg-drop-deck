@@ -397,17 +397,20 @@ final class ScreenSource: NSObject, PictureSource, SCStreamOutput, SCStreamDeleg
                 blankRun += 1
                 if blankRun >= 5 {
                     checkedBlank = true
-                    Screens.sawBlankCapture()
                     // The frames already taken were black too, so they must go
                     // with the verdict. Leaving them cached is how the app
                     // would go on serving the very picture it just decided was
-                    // not a picture.
+                    // not a picture. **Cleared BEFORE the verdict is published**:
+                    // anything that reads `provedBlank` and then asks for a
+                    // frame must not be handed the black one in between. The
+                    // self test caught that race about one run in three.
                     lock.lock()
                     refused = true
                     latest = nil
                     scaled = nil
                     scaledKey = nil
                     lock.unlock()
+                    Screens.sawBlankCapture()
                     setError(Screens.notAllowed)
                     return
                 }

@@ -190,6 +190,8 @@ final class VideoRecorder {
     private var fps = C.rtmpFPS
 
     private var bus: AirBus?
+    /// The on air sound, this recording's own. See OnAirSound.swift.
+    private var onAir: ProgramChain?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -227,8 +229,15 @@ final class VideoRecorder {
 
     var elapsed: Double { audioSeconds }
 
-    /// Has the bus had to throw sound away since this started.
-    var losingAudio: Int { max(0, (bus?.dropped ?? 0) - droppedAudioAtStart) }
+    /// Has sound been lost since this started: thrown away by the bus, or
+    /// refused by a writer that would not take it in time.
+    var losingAudio: Int {
+        max(0, (bus?.dropped ?? 0) - droppedAudioAtStart) + audioRefused
+    }
+
+    /// Blocks of sound the writer would not take even after waiting for it.
+    /// Counted and said, never dropped quietly (Windows 4.0.1).
+    private(set) var audioRefused = 0
 
     func describe() -> String {
         guard isRecording else { return "Not recording" }
@@ -282,8 +291,10 @@ final class VideoRecorder {
             return nil
         }
 
-        let bus = AirBus(sampleRate: rate)
+        let bus = AirBus(sampleRate: rate, cut: true)
         self.bus = bus
+        onAir = ProgramChain(samplerate: rate,
+                             maxFrames: max(256, Int(rate * C.streamChunkSeconds)))
         taps.add(bus)
         droppedAudioAtStart = bus.dropped
 
@@ -294,7 +305,9 @@ final class VideoRecorder {
         droppedPictures = 0
         bytesWritten = 0
         lastFrame = nil
-        saidLosing = 0
+        loss = LossWatch()
+        audioRefused = 0
+        lastEmitted = nil
         stopping = false
         gate.reset()
         isRecording = true
@@ -397,15 +410,20 @@ final class VideoRecorder {
 
     // -------------------------------------------------------------- running ---
 
-    private var saidLosing = 0
+    /// Losing audio, said once per episode and again after a quiet minute
+    /// (Windows 4.0.1). It used to be said again at every new drop.
+    private var loss = LossWatch()
+    /// The frame count when a picture was last written, for the shedding.
+    private var lastEmitted: Int?
 
-    /// Notice the file falling behind the show, and say so once.
+    static let losingSentence = "The recording is losing audio. The machine cannot keep "
+        + "up with the picture."
+
+    /// Notice the file falling behind the show, and say so.
     private func checkBacklog() {
-        let lost = losingAudio
-        guard lost > 0, lost != saidLosing else { return }
-        saidLosing = lost
-        onState?("The recording is losing audio. The machine cannot keep up "
-            + "with the picture.")
+        if loss.check(dropped: losingAudio, now: ProcessInfo.processInfo.systemUptime) {
+            onState?(VideoRecorder.losingSentence)
+        }
     }
 
     private func run(rate: Double) {
@@ -504,6 +522,8 @@ final class VideoRecorder {
         guard frames > 0, let input = audioInput, let format = audioFormat else { return }
         let startFrame = framesWritten
         framesWritten += frames
+        // The on air sound first, before the AAC headroom, as Windows does.
+        onAir?.process(samples, frames: frames)
 
         // AAC decodes ABOVE what was encoded: Windows measured +0.26 dBFS at
         // 192 kbps on material the soft clip had already ceilinged at 0. One
@@ -514,7 +534,15 @@ final class VideoRecorder {
             for i in 0..<(frames * 2) { samples[i] *= headroom }
         }
 
-        guard input.isReadyForMoreMediaData else { return }
+        // **Never dropped without saying so** (Windows 4.0.1). A writer busy
+        // with a picture is waited for, briefly, in small steps; one that
+        // still will not take the sound is counted into losing audio, which
+        // is said and is in the report. It used to return here in silence
+        // while the clock went on, a gap in the file nothing mentioned.
+        if !VideoRecorder.waitReady(input) {
+            audioRefused += 1
+            return
+        }
         let bytes = frames * 2 * MemoryLayout<Float>.size
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
@@ -568,14 +596,41 @@ final class VideoRecorder {
             droppedPictures += skipped
             framesSent += skipped
         }
+        // The sound first, as in the stream (Windows 4.0.1): while show is
+        // waiting these pictures are skipped and counted, the timeline moves,
+        // and the file keeps every sample. A picture still goes at least
+        // every half second.
+        if Shedding.recording(framesSent: framesSent, due: due, waiting: waiting,
+                              lastEmitted: lastEmitted, fps: fps) {
+            droppedPictures += due - framesSent
+            framesSent = due
+            return
+        }
         while framesSent < due {
             // A writer that is not ready is one that has fallen behind. Leaving
             // now and coming back next pass is right: `due` is recomputed from
             // the sound each time, so the frames are not lost, they are caught
             // up or counted as a skip by the cap above.
             guard input.isReadyForMoreMediaData else { return }
+            lastEmitted = framesSent
             emitOne(adaptor)
         }
+    }
+
+    /// How long the sound waits for a writer that is busy, and in what steps.
+    static let audioWaitSeconds = 0.05
+    static let audioWaitStep = 0.002
+
+    /// Wait for the writer to take more, briefly. True when it will.
+    static func waitReady(_ input: AVAssetWriterInput,
+                          seconds: Double = audioWaitSeconds) -> Bool {
+        if input.isReadyForMoreMediaData { return true }
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < until {
+            Thread.sleep(forTimeInterval: audioWaitStep)
+            if input.isReadyForMoreMediaData { return true }
+        }
+        return false
     }
 
     /// A black frame, made once and kept, so a recording that starts before

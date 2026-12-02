@@ -17,10 +17,27 @@ import Carbon.HIToolbox
 
 extension MainWindow {
 
-    func showPreferences(tab wanted: String? = nil) {
+    /// `focusSendMic` opens on Send my microphone, for the go live window's
+    /// Put it right when that box is why the microphone is not going out.
+    func showPreferences(tab wanted: String? = nil, focusSendMic: Bool = false) {
         // The picture as it is before anything on these pages can change it,
         // so OK can tell whether the picture in use has to follow.
         let pictureAtOpen = pictureSettings()
+        // The board's file changed while this was open: looked at once it
+        // has closed, never under it (Windows' `_board_check_waiting`).
+        defer {
+            if keeper.checkWaiting {
+                keeper.checkWaiting = false
+                DispatchQueue.main.async { [weak self] in self?.checkBoardFile() }
+            }
+        }
+        // Everything a station picked on these pages can change, so Cancel
+        // puts it all back (Windows does, screen, corner, words and colours).
+        let stationAtOpen = StationSnapshot(board)
+        var stationPicked = false
+        // The picture quality is not a picture setting, and it is fixed when
+        // the encoder starts, so OK says when it changed live.
+        let bitrateAtOpen = board.videoBitrate
         let alert = NSAlert()
         alert.messageText = "Preferences"
         alert.addButton(withTitle: "OK")
@@ -75,6 +92,8 @@ extension MainWindow {
         let soundsBox = stack()
         let duckSlider = slider(Double(board.duckDB), -24, 0, 25, "How far the beds duck, in decibels")
         soundsBox.addArrangedSubview(field("How far the beds duck, in decibels", duckSlider))
+        let talkDuckRows = TalkDuckRows(board: board)
+        talkDuckRows.add(to: soundsBox)
         let fadeIn = text(String(format: "%.2f", board.bedFadeIn), "Bed fade in, seconds")
         soundsBox.addArrangedSubview(field("Bed fade in, seconds", fadeIn))
         let fadeOut = text(String(format: "%.2f", board.bedFadeOut), "Bed fade out, seconds")
@@ -112,7 +131,7 @@ extension MainWindow {
                               Double(C.maxCueLevelDB), 31, "How loud the beep is, in decibels")
         playlistBox.addArrangedSubview(field("How loud the beep is, in decibels", cueLevel))
         playlistBox.addArrangedSubview(note(
-            "The beep goes where you hear yourself, so it stays out of the show. It never "
+            "The beep plays on What I listen on, so it stays out of the show. It never "
             + "reaches the stream or a recording."))
         let monitorOnlyBox = check("The playlist fader only changes what YOU hear",
                                    board.playlistMonitorOnly)
@@ -135,25 +154,44 @@ extension MainWindow {
         micBox.addArrangedSubview(field("Microphone", micPopup))
 
         let micChannelPopup = NSPopUpButton()
-        micChannelPopup.setAccessibilityLabel("Which channel")
+        micChannelPopup.setAccessibilityLabel("Which channel the voice is on")
         for c in MicChannel.allCases { micChannelPopup.addItem(withTitle: c.label) }
         micChannelPopup.selectItem(at: MicChannel.allCases.firstIndex(of: board.micChannel) ?? 0)
-        micBox.addArrangedSubview(field("Which channel", micChannelPopup))
+        micBox.addArrangedSubview(field("Which channel the voice is on", micChannelPopup))
 
         let micGain = slider(Double(board.micGainDB), Double(C.minMicGainDB),
                              Double(C.maxMicGainDB), 49, "Microphone gain, in decibels")
         micBox.addArrangedSubview(field("Microphone gain, in decibels", micGain))
 
-        let micMonitorBox = check("Hear yourself", board.micMonitor)
-        micBox.addArrangedSubview(micMonitorBox)
+        // "What I listen on" first, then the box (Windows 4.0.1). It was
+        // "Hear yourself through", and it chooses far more than that: the
+        // beep before a track ends and, on a card of its own, the whole show.
+        // "There" in the box is this, right above it.
         let micOutputPopup = NSPopUpButton()
-        micOutputPopup.setAccessibilityLabel("Hear yourself through")
+        micOutputPopup.setAccessibilityLabel("What I listen on")
         micOutputPopup.addItem(withTitle: "The main output")
         for d in outputs { micOutputPopup.addItem(withTitle: d.name) }
         if let uid = board.micOutputUID, let match = outputs.firstIndex(where: { $0.uid == uid }) {
             micOutputPopup.selectItem(at: match + 1)
         }
-        micBox.addArrangedSubview(field("Hear yourself through", micOutputPopup))
+        micBox.addArrangedSubview(field("What I listen on", micOutputPopup))
+        let micMonitorBox = check("Hear my own voice there (headphones only)", board.micMonitor)
+        micMonitorBox.toolTip = "On headphones this is how you know you are live. On speakers "
+            + "it is a feedback loop, which is why it is off to begin with."
+        micBox.addArrangedSubview(micMonitorBox)
+        // Whether you are in the show at all. It sat on Streaming as "Put the
+        // microphone on the air", and it also decides both recordings and the
+        // send, so somebody who only records or only sends never found it.
+        // Here, beside hearing yourself, which is the other half of the same
+        // question (Windows 4.0.1). Still the board's stream_mic and still
+        // saved with a station: loading one sets it below.
+        let micAirBox = check("Send my microphone to streams, recordings and other programs",
+                              board.stream.sendMic)
+        micAirBox.toolTip = "Separate from hearing yourself. With this on your voice goes "
+            + "into the stream, both recordings and what is sent to other programs whenever "
+            + "the microphone is open, whether or not you are monitoring. Off, you still hear "
+            + "yourself and nobody else does. A saved station remembers it."
+        micBox.addArrangedSubview(micAirBox)
         micBox.addArrangedSubview(note(
             "Nothing opens your microphone but pressing Command M. The device, the gain and "
             + "whether you want to hear yourself are remembered; whether it was on is not."))
@@ -174,6 +212,10 @@ extension MainWindow {
             + "at a time. A gate, a high pass filter, a three band equaliser, a compressor "
             + "and a ceiling, in that order."))
         add(tabs, "Voice", voiceBox)
+
+        // ----------------------------------------------------- on air sound --
+        let onAirPage = OnAirSoundPage(board: board, speaker: speaker)
+        add(tabs, "On air sound", onAirPage.box)
 
         // --------------------------------------------------------- streaming --
         let streamBox = stack()
@@ -233,18 +275,10 @@ extension MainWindow {
             + "people listen on is a different one."))
         let publicBox = check("List this station publicly", board.stream.isPublic)
         streamBox.addArrangedSubview(publicBox)
-        // NOT "send the microphone", which is what this said until 3.3.2 and
-        // which is only half of what it does. This switch gates the microphone
-        // into the PROGRAMME sum, and the recorder reads that sum too, so with
-        // it off your voice is missing from recordings as well and nothing
-        // anywhere said so. The first person to hit it thought turning the
-        // microphone on was enough on its own, which is a fair thing to think.
-        let micAirBox = check("Put the microphone on the air", board.stream.sendMic)
-        streamBox.addArrangedSubview(micAirBox)
+        // Send my microphone moved to the Microphone page (Windows 4.0.1).
+        // Said where the box used to be, for whoever comes looking for it.
         streamBox.addArrangedSubview(note(
-            "On by default. This covers recordings as well as the stream: with it off you "
-            + "still hear yourself and your listeners do not, and neither does the file. "
-            + "Turn it off only when something else is putting your voice on the air."))
+            "Whether your microphone goes out is on the Microphone page"))
         let titlesBox = check("Send what is playing", board.stream.sendTitles)
         streamBox.addArrangedSubview(titlesBox)
         // How a track with an artist is written, wherever it is named: the
@@ -259,8 +293,8 @@ extension MainWindow {
         streamBox.addArrangedSubview(field("How a song is named", titleFormatPopup))
         streamBox.addArrangedSubview(note(
             "Used for what your station shows as playing, the card, the window's title "
-            + "and what is said as a song starts. A song with no artist is named by its "
-            + "title either way."))
+            + "and what is said as a song starts. Whatever a song's file does not say is "
+            + "left out, and a song with no title is named by its file."))
 
         // More than one station, because Tony runs two and retyping an address
         // and a password to move between them is the friction that stops you
@@ -284,12 +318,33 @@ extension MainWindow {
         fillStations()
         let stationControls = StationControls()
         let videoControls = VideoControls()
+        // Filled in once the Video streaming page exists, so a station
+        // picked here puts its video half in those boxes too. Otherwise OK
+        // wrote the boxes as they were over what the station had just set.
+        var refreshVideoForStation: () -> Void = {}
+        var stationShown = stationPopup.indexOfSelectedItem
         stationControls.onPick = { [weak self, board] in
             let names = board.stationNames
             let at = stationPopup.indexOfSelectedItem
             guard let self, at >= 0, at < names.count else { return }
             let name = names[at]
+            // A station loads into the board at once, so picking one on air
+            // would swap the server and the destination under a live stream.
+            if self.streamer.isOn || self.videoStreamer.isOn {
+                if name != board.stream.name {
+                    stationPopup.selectItem(at: stationShown)
+                    self.speaker.announce(MainWindow.stationRefusal(
+                        videoOn: self.videoStreamer.isOn, radioOn: self.streamer.isOn,
+                        liveTo: board.liveTo))
+                }
+                return
+            }
+            let micWas = micAirBox.state == .on
             guard board.loadStation(name) else { return }
+            stationPicked = true
+            stationShown = at
+            let micLoop = self.micSendLoops(turningOn: board.stream.sendMic)
+            if !micLoop.isEmpty { board.stream.sendMic = false }
             serverPopup.selectItem(at: C.streamServers.firstIndex(of: board.stream.server) ?? 0)
             hostField.stringValue = board.stream.host
             portField.stringValue = "\(board.stream.port)"
@@ -305,7 +360,13 @@ extension MainWindow {
             publicBox.state = board.stream.isPublic ? .on : .off
             micAirBox.state = board.stream.sendMic ? .on : .off
             titlesBox.state = board.stream.sendTitles ? .on : .off
-            self.speaker.announce("Loaded \(Board.stationLabel(name, at: at)).")
+            refreshVideoForStation()
+            var said = "Loaded \(Board.stationLabel(name, at: at))."
+            if !micLoop.isEmpty { said += " " + micLoop.joined(separator: " ") }
+            if board.stream.sendMic != micWas {
+                said += " " + MainWindow.stationMicWords(board.stream.sendMic) + "."
+            }
+            self.speaker.announce(said)
         }
         stationControls.onSave = { [weak self, board] in
             guard let self else { return }
@@ -498,6 +559,15 @@ extension MainWindow {
         cameraPopup.selectItem(at: cameraChoice.selected)
         cameraPopup.setAccessibilityLabel("Camera")
         videoBox.addArrangedSubview(field("Camera", cameraPopup))
+        // Windows' button, before a show: not "does the camera work" but "am
+        // I in it". Command+Shift+F asks the same of a camera already open.
+        let lookButton = NSButton(title: "Look through the camera now", target: videoControls,
+                                  action: #selector(VideoControls.lookThrough))
+        lookButton.bezelStyle = .rounded
+        lookButton.toolTip = "Opens the camera, says what it can see, and closes it again. "
+            + "Nothing is broadcast."
+        lookButton.setAccessibilityHelp(lookButton.toolTip)
+        videoBox.addArrangedSubview(lookButton)
 
         let pictureField = text(board.pictureFile, "My own picture")
         let browseButton = NSButton(title: "Browse...", target: videoControls,
@@ -551,6 +621,29 @@ extension MainWindow {
             label: "What happens when you go live", width: 460, height: 70)
         videoBox.addArrangedSubview(whatScroll)
         add(tabs, "Video streaming", videoBox)
+        refreshVideoForStation = { [board] in
+            platformPopup.selectItem(at: C.videoServerOrder.firstIndex(of: board.videoServer) ?? 0)
+            videoHostField.stringValue = board.videoHost
+            videoHostField.isEditable = !C.rtmpFixedAddress.contains(board.videoServer)
+            channelField.stringValue = board.videoName
+            // The key in force for the station's platform, and what OK
+            // compares against, so an untouched box is left alone.
+            keyAtOpen = VideoPrefs.cleanKey(board.videoKeyInForce())
+            keyField.stringValue = keyAtOpen
+            showPopup.selectItem(at: C.pictureSources.firstIndex(of: board.picture) ?? 0)
+            let choice = VideoPrefs.cameraChoices(cameras: cameras, saved: board.camera)
+            cameraPopup.removeAllItems()
+            cameraPopup.addItems(withTitles: choice.titles)
+            cameraPopup.selectItem(at: choice.selected)
+            pictureField.stringValue = board.pictureFile
+            sizePopup.selectItem(at: sizes.firstIndex(where: {
+                $0.0 == board.videoWidth && $0.1 == board.videoHeight }) ?? 0)
+            videoRatePopup.selectItem(at: C.rtmpVideoBitrates.firstIndex(
+                of: board.videoBitrate) ?? 3)
+            liveHereBox.state = board.liveTo == C.liveToVideo ? .on : .off
+            whatText.string = GoingLive.note(board.videoServer)
+            whatText.setSelectedRange(NSRange(location: 0, length: 0))
+        }
 
         // --------------------------------------------------------- AI provider --
         let aiBox = stack()
@@ -650,6 +743,18 @@ extension MainWindow {
                                  server: which) { result in
                 keyChecking.end()
                 say(StreamKeyCheck.verdict(result, server: which, key: key))
+            }
+        }
+        videoControls.onLook = { [weak self, board] in
+            guard let self else { return }
+            let show = C.pictureSources[max(0, min(C.pictureSources.count - 1,
+                                                   showPopup.indexOfSelectedItem))]
+            let camera = VideoPrefs.cameraAfterOK(cameras: cameras, saved: board.camera,
+                                                  selected: cameraPopup.indexOfSelectedItem)
+            self.lookThroughCamera(show: show, camera: camera) { said in
+                checkText.string = said
+                checkText.setSelectedRange(NSRange(location: 0, length: 0))
+                self.speaker.announceAnswer(said)
             }
         }
         videoControls.onHelp = { [weak self] in
@@ -765,6 +870,9 @@ extension MainWindow {
         recordBox.addArrangedSubview(field("Bit rate, for AAC", recordBitrate))
         let folderField = text(board.recordFolder ?? Recorder.defaultFolder(),
                                "Where recordings go")
+        // What the box held at open, so OK can tell a folder chosen here from
+        // the board's own, which may be another computer's (Windows 4.0.0).
+        let folderAtOpen = folderField.stringValue
         // Ali Moosa, 17 October 2026: "there is a path to enter a location,
         // but there isn't a browse button, where a location can be selected
         // in Finder." The same button the picture has, choosing a folder.
@@ -784,7 +892,12 @@ extension MainWindow {
             open.prompt = "Record here"
             open.message = "Which folder should recordings go in?"
             let already = folderField.stringValue.trimmingCharacters(in: .whitespaces)
-            if !already.isEmpty { open.directoryURL = URL(fileURLWithPath: already) }
+            // Never opened on the board's own folder when this computer does
+            // not use it: listing it reaches whoever's server it names.
+            if !already.isEmpty && (folderField.stringValue != folderAtOpen
+                                    || RecordFolders.usable(already) != nil) {
+                open.directoryURL = URL(fileURLWithPath: already)
+            }
             let answer = open.runModal()
             Speaker.interfaceClosed()
             guard answer == .OK, let url = open.url else { return }
@@ -836,13 +949,19 @@ extension MainWindow {
 
         tabs.select(wanted ?? "Output")
         alert.accessoryView = tabs.view
-        alert.window.initialFirstResponder = tabs.list
+        alert.window.initialFirstResponder = focusSendMic ? micAirBox : tabs.list
 
         // The Voice tab changes the live chain as you move, so Cancel has to
         // put it back.
         let voiceBefore = mic.chain.settings
         guard ModalAudit.run(alert) == .alertFirstButtonReturn else {
             mic.chain.settings = voiceBefore
+            // A station picked here loaded into the board at once; Cancel
+            // puts back everything it changed, the microphone switch too.
+            if stationPicked {
+                stationAtOpen.restore(to: board)
+                mic.onAir = board.stream.sendMic
+            }
             speaker.announceHelp("Nothing changed")
             // A station saved or forgotten on the Streaming tab is a deliberate
             // act and survives Cancel, so the board still has to reach the disk.
@@ -894,7 +1013,15 @@ extension MainWindow {
             max(0, min(C.rtmpVideoBitrates.count - 1, videoRatePopup.indexOfSelectedItem))]
         board.framingLevel = C.framingLevels[
             max(0, min(C.framingLevels.count - 1, framingPopup.indexOfSelectedItem))]
-        board.liveTo = liveHereBox.state == .on ? C.liveToVideo : C.liveToAudio
+        // Not while on air: moving Streaming location under a live stream
+        // is refused, as the menu refuses it (Windows).
+        let wantedLiveTo = liveHereBox.state == .on ? C.liveToVideo : C.liveToAudio
+        var liveToRefused = ""
+        if wantedLiveTo != board.liveTo && (streamer.isOn || videoStreamer.isOn) {
+            liveToRefused = OnAir.comeOffFirst(videoOn: videoStreamer.isOn, radioOn: streamer.isOn)
+        } else {
+            board.liveTo = wantedLiveTo
+        }
         board.videoName = channelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         // The key goes to the keychain, never to the board file.
         // Filed by platform. NOT by the station name, which is the radio
@@ -915,7 +1042,10 @@ extension MainWindow {
             board.videoKeyFor = ""
             Secrets.forget(station: station)
         case .store:
-            if Secrets.store(station: station, key: typedKey) {
+            // Kept for the server it was typed beside, and handed to no other
+            // (Windows 4.0.0): the platform's own ingest for YouTube and
+            // Facebook, the address in the box for anything else.
+            if Secrets.store(station: station, key: typedKey, host: board.videoAddress()) {
                 board.videoKey = ""
                 board.videoKeyFor = ""
             } else {
@@ -934,11 +1064,17 @@ extension MainWindow {
         let typedVisionKey = visionKeyField.stringValue.trimmingCharacters(in: .whitespaces)
         if typedVisionKey != Secrets.fetch(station: board.visionProvider,
                                            prefix: Secrets.visionPrefix) {
-            Secrets.store(station: board.visionProvider, key: typedVisionKey,
-                          prefix: Secrets.visionPrefix)
+            // Said when the keychain would not keep it (Windows 4.0.0): it was
+            // dropped without a word, and the next shot check had no key.
+            if !Secrets.store(station: board.visionProvider, key: typedVisionKey,
+                              prefix: Secrets.visionPrefix) && !typedVisionKey.isEmpty {
+                keyWarning += (keyWarning.isEmpty ? "" : ". ") + MainWindow.visionKeyNotKept
+            }
         }
 
         board.duckDB = Float(duckSlider.doubleValue.rounded())
+        talkDuckRows.apply(to: board)
+        let matchingTurnedOn = onAirPage.apply(to: board)
         board.bedFadeIn = Board.fade(Double(fadeIn.stringValue), fallback: board.bedFadeIn)
         board.bedFadeOut = Board.fade(Double(fadeOut.stringValue), fallback: board.bedFadeOut)
         board.stopPresses = stopPopup.indexOfSelectedItem + C.minStopPresses
@@ -991,6 +1127,11 @@ extension MainWindow {
         board.stream.statsURL = statsField.stringValue.trimmingCharacters(in: .whitespaces)
         board.stream.isPublic = publicBox.state == .on
         board.stream.sendMic = micAirBox.state == .on
+        // Refused the way Command M refuses: the microphone would put the far
+        // end of the send's own cable back into the send. Whether it was on
+        // before is not part of the question (LoopGuard).
+        let micLoop = micSendLoops(turningOn: board.stream.sendMic)
+        if !micLoop.isEmpty { board.stream.sendMic = false }
         board.stream.sendTitles = titlesBox.state == .on
         board.titleFormat = TitleFormat.all[
             max(0, min(TitleFormat.all.count - 1, titleFormatPopup.indexOfSelectedItem))]
@@ -1000,8 +1141,8 @@ extension MainWindow {
         board.stream.format = C.streamFormatKeys[
             max(0, min(C.streamFormatKeys.count - 1, streamFormatPopup.indexOfSelectedItem))]
         board.recordBitrate = C.streamBitrates[max(0, recordBitrate.indexOfSelectedItem)]
-        let folder = folderField.stringValue.trimmingCharacters(in: .whitespaces)
-        board.recordFolder = folder.isEmpty ? nil : folder
+        let folderRefused = recordFolderAfterPreferences(typed: folderField.stringValue,
+                                                         atOpen: folderAtOpen)
 
         let wantScheme: BankScheme = schemePopup.indexOfSelectedItem == 0 ? .command : .literal
         let schemeChanged = wantScheme != KeyMap.scheme
@@ -1019,7 +1160,7 @@ extension MainWindow {
 
         group.apply(board)
         if deviceChanged {
-            group.stopAll(fadeOut: 0.0)
+            group.stopAll(fadeOut: 0.0, atOnce: true)
             group.rebuild(mainDeviceUID: board.deviceUID,
                           bankDevices: board.bankDevices,
                           monitorDeviceUID: board.micOutputUID)
@@ -1029,6 +1170,8 @@ extension MainWindow {
             group.monitorMixer.monitorSource = sourceMonitor
             for m in group.mixers.values { m.playlistMonitorOnly = board.playlistMonitorOnly }
             group.warmCache(board)
+            // The microphone and every source onto the new card's rate.
+            followOutputRate()
             // **The send has to be put back, and this is the line Windows was
             // missing.** Rebuilding makes new mixers, and a new mixer has no
             // send tap on it, so changing any output device while sending
@@ -1044,6 +1187,8 @@ extension MainWindow {
                 syncSend()
             }
         }
+        applyOnAir()
+        if matchingTurnedOn { measureLoudness() }
         if schemeChanged { refreshAllPads() }
         playlistView.refresh(rowsChanged: false)
         // Send what is playing, or how a song is named, may have changed: the
@@ -1059,8 +1204,10 @@ extension MainWindow {
         // along and rebuilt the camera under the air at a moment nobody chose.
         let pictureChange = MainWindow.picturePrefsChange(
             before: pictureAtOpen, after: pictureSettings(),
-            held: pictureFeed.held, live: pictureLive())
+            held: pictureFeed.held, live: pictureLive(),
+            bitrateBefore: bitrateAtOpen, bitrateAfter: board.videoBitrate)
         if pictureChange.rebuild { pictureFeed.rebuild() }
+        if pictureChange.tellResult { sayPictureWhenReady() }
         updateStatusLine()
         touch()
 
@@ -1073,8 +1220,12 @@ extension MainWindow {
             line += ". Banks 2 and 3 now fire on \(KeyMap.bank2Spoken) and \(KeyMap.bank3Spoken)"
         }
         if let said = pictureChange.say { line += ". " + said }
+        if deviceChanged, !group.problems.isEmpty { line += ". " + group.problems.joined(separator: ". ") }
+        if !micLoop.isEmpty { line += ". " + MainWindow.loopWords(micLoop) }
         line += ". " + micSummary()
         if !keyWarning.isEmpty { line += ". " + keyWarning }
+        if !liveToRefused.isEmpty { line += ". " + liveToRefused }
+        if let folderRefused { line += ". " + folderRefused }
         speaker.announce(line)
     }
 
@@ -1170,6 +1321,8 @@ final class VideoControls: NSObject {
     var onListModels: (() -> Void)?
     var onProviderChanged: (() -> Void)?
     var onPlatformChanged: (() -> Void)?
+    var onLook: (() -> Void)?
+    @objc func lookThrough() { onLook?() }
     @objc func getKey() { onGetKey?() }
     @objc func checkKey() { onCheckKey?() }
     @objc func help() { onHelp?() }
@@ -1453,7 +1606,7 @@ enum VideoPrefs {
         + "Streaming page. Leave it empty and Drop Deck just says the platform."
 
     /// The Streaming page's ask first box. Both go live keys ask.
-    static let askLabel = "Say what going live is about to do, and wait"
+    static let askLabel = "Say what is going out before going live"
     static let askHelp = "Command B and Option Shift B say where the show is going, what "
         + "it is sending, what will be on the screen and whether your microphone is on "
         + "the air, and then Return puts you live."

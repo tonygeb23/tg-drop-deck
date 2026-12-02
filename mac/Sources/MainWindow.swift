@@ -132,9 +132,24 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     var startupBoardNote = ""
     /// The demo pack opened because there was no board of the user's.
     var loadedDemo = false
+    /// Option+Shift+P's quick compare has the on air sound bypassed. Never
+    /// saved. Read by anything that should warn; see MainWindowOnAir.swift.
+    var onAirBypassed = false
+    /// The background loudness pass. See MainWindowOnAir.swift.
+    let loudnessPass = LoudnessPass()
     /// A look at the board's file is on its way back from another thread.
     private var boardCheckBusy = false
     private var activeObserver: NSObjectProtocol?
+
+    /// The microphone last named by Command M, so the next "Mic on" names it
+    /// only when it is news (Windows' `_mic_named`).
+    var micNamed: String?
+    /// Each streamer has said "On air" once since it was started, so every
+    /// reconnect after that is only "Back on air" (Windows' `_aired_streamer`).
+    var airedRadio = false
+    var airedVideo = false
+    /// The first Delete on the track on air, waiting for its second.
+    var armedDelete: (track: Track, at: Date)?
 
     // ------------------------------------------------------------- building ---
 
@@ -166,6 +181,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + BoardFiles.checkDelay) {
                 self?.checkBoardFile()
             }
+            self?.measureLoudness()
         }
 
         buildContent()
@@ -194,6 +210,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         player.warnSeconds = board.warnSeconds
         playlistView.attachDelegate(self)
         wirePlayer()
+        applyOnAir()
 
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) {
             [weak self] _ in self?.refreshPads()
@@ -288,12 +305,14 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         stopButton.bezelStyle = .rounded
         stopButton.font = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
         stopButton.setAccessibilityLabel(stopButtonTitle())
-        stopButton.toolTip = "Stop every sound and bed, with a short fade. This button does it at once."
+        stopButton.toolTip = "Stop every sound and bed. This button does it at once; "
+            + "Escape \(stopPressesWord()) from the keyboard, so a stray press cannot take the "
+            + "show off"
         content.addSubview(stopButton)
 
         statusState = makeStatusField()
         statusMessage = makeStatusField()
-        statusState.setAccessibilityLabel("Levels and state")
+        statusState.setAccessibilityLabel("State and levels")
         statusMessage.setAccessibilityLabel("Latest message")
         content.addSubview(statusState)
         content.addSubview(statusMessage)
@@ -392,9 +411,12 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func stopButtonTitle() -> String {
+        "Stop everything  (Escape \(stopPressesWord()))"
+    }
+
+    private func stopPressesWord() -> String {
         let n = board.stopPresses
-        let word = n == 1 ? "once" : n == 2 ? "twice" : n == 3 ? "three times" : "\(n) times"
-        return "Stop everything  (Escape \(word))"
+        return n == 1 ? "once" : n == 2 ? "twice" : n == 3 ? "three times" : "\(n) times"
     }
 
     // ---------------------------------------------------------------- state ---
@@ -409,23 +431,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     private func percent(_ v: Float) -> String { "\(Int((v * 100).rounded())) percent" }
 
     func updateStatusLine() {
-        var parts = [
-            "Sound \(percent(board.sfxVolume)) (F3, F4)",
-            "Beds \(percent(board.bedVolume)) (F5, F6)",
-            "Playlist \(percent(board.playlistVolume)) (F7, F8)",
-            board.ducking ? "Ducking on" : "Ducking off",
-        ]
-        // "Mic on" with the microphone kept out of the programme is a true
-        // statement that misleads, because you can hear yourself either way.
-        if mic?.isOpen == true {
-            parts.append(board.stream.sendMic ? "Mic on" : "Mic on, NOT on air")
-        } else {
-            parts.append("Mic off")
-        }
-        parts.append(MainWindow.airStatus(radio: streamer.state, video: videoStreamer.state))
-        parts += MainWindow.recordingStatus(audio: recorder.isRecording,
-                                            picture: videoRecorder.isRecording)
-        if recordingPaused { parts.append("RECORDING PAUSED") }
+        // The state first, each with its key, then the levels (Windows
+        // 4.0.1). "Mic on" with the microphone kept out of the programme is a
+        // true statement that misleads, because you can hear yourself either
+        // way, so that says "not going out". See `stateParts`.
+        var parts = MainWindow.stateParts(statusFacts())
         // Muted and soloed sources are the two states you can hear the effect
         // of but not the cause of, so the line says them rather than leaving
         // somebody to wonder why a guest has gone quiet.
@@ -436,9 +446,20 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         } else if sources.contains(where: { $0.config.muted }) {
             parts.append("\(sources.filter { $0.config.muted }.count) muted")
         }
+        parts += [
+            "Sound \(percent(board.sfxVolume)) (F3, F4)",
+            "Beds \(percent(board.bedVolume)) (F5, F6)",
+            "Playlist \(percent(board.playlistVolume)) (F7, F8)",
+            board.ducking ? "Ducking on (Command+D)" : "Ducking off (Command+D)",
+        ]
         statusState.stringValue = parts.joined(separator: "   ")
-        stopButton.title = stopButtonTitle()
-        stopButton.setAccessibilityLabel(stopButtonTitle())
+        // Only when the words change. Setting them on every status update
+        // made a screen reader read the button again (Windows 4.0.1).
+        let title = stopButtonTitle()
+        if stopButton.title != title {
+            stopButton.title = title
+            stopButton.setAccessibilityLabel(title)
+        }
     }
 
     func announceStartup() {
@@ -460,7 +481,12 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             // ask which keys ANOTHER program holds the way Windows asks
             // RegisterHotKey, so that half of W383-01 is Option Shift M and
             // Help, Check the keyboard instead.
-            let clashes = self.ownHotkeyClashes()
+            // Then which of our keys a bank 4 pad keeps on this board, and the
+            // global hotkeys never registered, one sentence per reason
+            // (Windows 4.0.1). Both are things to hear rather than find.
+            let clashes = self.sharedHotkeyNotes() + self.ownHotkeyClashes()
+                + self.padKeyNotes()
+                + (self.hotkeys.enabled ? self.unsafeHotkeyNotes() : [])
             parts += clashes
             // What opening the board found beside it, then everything still
             // missing: pads, running order and drops (Windows 3.9.0).
@@ -474,6 +500,10 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             if !self.group.isRunning {
                 parts.append("Audio could not start. \(self.group.lastError ?? "no reason given")")
             }
+            // A card the board names that would not open, or is not plugged
+            // in. Both went to the default output in silence at startup.
+            let cards = self.cardSentences()
+            parts += cards
             let send = MainWindow.startupSendLine(wanted: self.board.sendOn,
                                                   running: self.send?.describe(),
                                                   failed: self.sendFailed)
@@ -481,7 +511,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             let line = parts.joined(separator: ". ")
             let wrong = missing > 0 || !self.group.isRunning || !self.startupBoardNote.isEmpty
                 || !clashes.isEmpty || send != nil
-            if wrong {
+            if wrong || !cards.isEmpty {
                 self.speaker.announce(line)
             } else {
                 self.speaker.announceHelp(line)
@@ -513,7 +543,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         for slot in board.slots {
             guard let text = slot.globalHotkey, !text.isEmpty,
                   let combination = HotkeyCombination.parse(text),
-                  !refused.contains(combination.label) else { continue }
+                  !refused.contains(combination.label),
+                  // Never registered at all: `unsafeHotkeyNotes` says those.
+                  GlobalRefusal.whyNot(combination).isEmpty else { continue }
             list.append((combination, slot.displayName))
         }
         return HotkeyClash.lines(hotkeys: list)
@@ -564,7 +596,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
                 return
             }
             if mixer.play(slotIndex: index, path: path, bus: C.busBed, loop: slot.loop,
-                          trimDB: slot.trimDB, name: slot.displayName,
+                          trimDB: Loudness.trimFor(slot, matching: board.matchLoudness),
+                          name: slot.displayName,
                           duration: slot.duration) == nil {
                 speaker.announce("Could not play \(slot.displayName), \(AudioFile.refusal(path))")
                 return
@@ -591,7 +624,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             return
         }
         if mixer.play(slotIndex: index, path: path, bus: C.busSFX, loop: false,
-                      trimDB: slot.trimDB, name: slot.displayName,
+                      trimDB: Loudness.trimFor(slot, matching: board.matchLoudness),
+                      name: slot.displayName,
                       duration: slot.duration) == nil {
             speaker.announce("Could not play \(slot.displayName), \(AudioFile.refusal(path))")
             return
@@ -697,7 +731,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         case C.busPlaylist:
             board.playlistVolume = min(1, max(0, board.playlistVolume + step))
             group.setBusGain(C.busPlaylist, board.playlistVolume)
-            speaker.announceState("Playlist volume \(percent(board.playlistVolume))")
+            // Worth saying while anything takes the on air mix: turning the
+            // music down and not knowing whether the listeners heard it is
+            // the sort of doubt that ruins a show (Windows 4.0.1).
+            speaker.announceState("Playlist volume \(percent(board.playlistVolume))"
+                + (goingAnywhere && board.playlistMonitorOnly ? ", what you hear only" : ""))
         default:
             board.sfxVolume = min(1, max(0, board.sfxVolume + step))
             group.setBusGain(C.busSFX, board.sfxVolume)
@@ -942,13 +980,18 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     }
 
     /// Say what a save did, on the channel it deserves. A failed autosave is
-    /// written down rather than spoken over a show, as it always was; a board
-    /// that was not saved over is something nobody could otherwise know.
+    /// said ONCE until a save works again (Windows 4.0.1): written down only,
+    /// it was never heard, and a board that cannot be saved mid show is
+    /// something to know. A board that was not saved over is something
+    /// nobody could otherwise know.
     func speak(_ outcome: BoardKeeper.Outcome, quiet: Bool) {
         guard let line = BoardKeeper.sentence(outcome, quiet: quiet) else { return }
         switch outcome {
         case .saved: speaker.announceHelp(line)
-        case .failed: if quiet { speaker.note(line) } else { speaker.announce(line) }
+        case .failed:
+            if !quiet { speaker.announce(line) }
+            else if let once = keeper.failureLine() { speaker.announce(once) }
+            else { speaker.note(line) }
         case .keptBeside, .leftAlone: speaker.announce(line)
         }
     }
@@ -1022,6 +1065,14 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.boardCheckBusy = false
+                // Preferences, or any box over the board, writes its values
+                // onto whichever board is open when it closes, so nothing is
+                // reloaded under it. Not marked as seen: looked at again once
+                // it closes (Windows' `_modal_open`).
+                if NSApp.modalWindow != nil {
+                    self.keeper.checkWaiting = true
+                    return
+                }
                 switch self.keeper.comingBack(look, busy: self.boardBusy) {
                 case .nothing: break
                 case .say(let line): self.speaker.announce(line)
@@ -1037,13 +1088,14 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // An export mid copy stops cleanly rather than leaving half a file.
         exportStop.set()
+        loudnessPass.stop()
         saveForClose()
         player.stop(fadeOut: 0.0, quiet: true)
         closeDownRecordingsAndPicture()
         sourceGroup.stopAll()
         mic.close()
         hotkeys.unregisterAll()
-        group.stopAll(fadeOut: 0.0)
+        group.stopAll(fadeOut: 0.0, atOnce: true)
         group.stop()
         refreshTimer?.invalidate()
         return true

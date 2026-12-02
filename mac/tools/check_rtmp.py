@@ -25,6 +25,13 @@ What it proves, and each of these has been wrong at least once somewhere:
   * and that video and audio finish together, which is the whole point of
     stamping video against the audio sample counter.
 
+And two ways of NOT going on air, which need no decoding:
+
+  * an rtmps server whose certificate does not check out is refused before a
+    byte of RTMP is sent, the key least of all, and said in Windows' words;
+  * a server that takes the connection and never answers is given up after
+    ten seconds, Windows' STREAM_TIMEOUT, saying it did not answer.
+
 Needs the cross check interpreter, because decoding wants PyAV. See
 mac/tools/cross_check.py for what that is and how to make one.
 """
@@ -37,6 +44,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, HERE)
 
 TARGET = "arm64-apple-macos14.0"
 FRAMEWORKS = ["AppKit", "AVFoundation", "AudioToolbox", "CoreAudio", "Accelerate",
@@ -80,6 +88,47 @@ def build(work):
     return binary
 
 
+def failure_paths(binary, work, check):
+    """The certificate and the silence, against the same publisher."""
+    import time
+    import mock_rtmp
+    import tls_cert
+
+    print("")
+    print("A server whose certificate does not check out")
+    cert, key = tls_cert.make(work)
+    with mock_rtmp.spawn(seconds=10, cert=cert, key=key) as server:
+        url = "rtmps://127.0.0.1:%d/live/test" % server.port
+        out = subprocess.run([binary, url], capture_output=True, text=True,
+                             timeout=60, cwd=ROOT)
+        seen = server.finish()
+    said = out.stdout.strip()
+    check("the publisher would not go on", out.returncode != 0, out.returncode)
+    check("and said the certificate, and that the key never left",
+          "certificate could not be checked" in said
+          and "never left this machine" in said, said[-300:])
+    check("the server's record says it was refused",
+          seen.tls.startswith("refused"), seen.tls)
+    check("no RTMP bytes arrived, so no command and no key",
+          not seen.commands and seen.connections
+          and seen.connections[0].get("received", 0) == 0,
+          "%s %s" % (seen.commands, seen.connections[:1]))
+
+    print("")
+    print("A server that takes the connection and never answers")
+    with mock_rtmp.spawn(seconds=25, stall=True) as server:
+        base = server.url
+        began = time.monotonic()
+        out = subprocess.run([binary, base], capture_output=True, text=True,
+                             timeout=60, cwd=ROOT)
+        took = time.monotonic() - began
+        server.finish()
+    said = out.stdout.strip()
+    check("it gives up at about ten seconds", out.returncode != 0 and 9.0 <= took <= 13.0,
+          "%.1f s" % took)
+    check("saying the server did not answer", "did not answer" in said, said[-300:])
+
+
 def main():
     import mock_rtmp
     problems = []
@@ -114,6 +163,7 @@ def main():
                     "The card could not be drawn, which means the bundled fonts "
                     "were not found from %s." % ROOT)
             result = server.finish()
+        failure_paths(binary, work, check)
 
     print("")
     print("What the server received, decoded:")

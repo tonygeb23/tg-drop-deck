@@ -34,6 +34,7 @@ extension SelfTest {
         testOverlayDrawing()
         testPreflight()
         testKeychain()
+        runStreamSecurityChecks()
         testPictureSources()
         testVideoKeys()
         testEditMenu()
@@ -810,10 +811,12 @@ extension SelfTest {
         settings.bitrate = 128
         board.streamMic = false
         let noMic = Preflighter.check(settings: settings, board: board)
-        check("a microphone off the air is warned about", !noMic.blocked
-              && noMic.warnings.contains { $0.text.contains("not on the air") })
-        check("and the summary line says NOT going out",
-              noMic.lines.contains { $0.label == "Microphone" && $0.value == "NOT going out" })
+        check("a microphone off the air is warned about, with why", !noMic.blocked
+              && noMic.warnings.contains {
+                  $0.text == "Microphone: NOT going out, Send my microphone is off" })
+        check("and the summary line says NOT going out, and why",
+              noMic.lines.contains { $0.label == "Microphone"
+                  && $0.value == "NOT going out, Send my microphone is off" })
 
         // YouTube publishes the moment you connect, and that is said BEFORE.
         board = PreflightBoard()

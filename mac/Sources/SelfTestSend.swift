@@ -20,6 +20,7 @@ extension SelfTest {
         testVideoRecorderClock()
         testBoardCarriesEverything()
         testVirtualDevice()
+        runSoundChecks()
     }
 
     // ------------------------------------------------------------- the cable ---
@@ -219,13 +220,18 @@ extension SelfTest {
         let feed = [Float](repeating: 0.5, count: frames * 2)
         let got = UnsafeMutablePointer<Float>.allocate(capacity: frames * 2)
         defer { got.deallocate() }
-        feed.withUnsafeBufferPointer {
-            real.deliver($0.baseAddress!, frames: frames, channels: 2,
-                         captureRate: real.outputRate)
+        // From 4.0.1 the ring primes first: a read, a write and its margin
+        // must be in hand before a sample comes out, and the first read fades
+        // in over the splice. So it is fed past that, and read past the fade.
+        for _ in 0..<8 {
+            feed.withUnsafeBufferPointer {
+                real.deliver($0.baseAddress!, frames: frames, channels: 2,
+                             captureRate: real.outputRate)
+            }
         }
         real.readAir(frames: frames, into: got)
         check("a real source really carries its audio to the air",
-              near(Double(got[0]), 0.5, 0.001), "\(got[0])")
+              near(Double(got[(frames - 1) * 2]), 0.5, 0.001), "\(got[(frames - 1) * 2])")
         real.config.muted = true
         feed.withUnsafeBufferPointer {
             real.deliver($0.baseAddress!, frames: frames, channels: 2,
@@ -346,16 +352,20 @@ extension SelfTest {
         defer { heard.deallocate() }
         let confidence = send.confidence
         confidence.start()
-        let block = [Float](repeating: 0.5, count: 32)
-        block.withUnsafeBufferPointer {
-            confidence.offer($0.baseAddress!, frames: 16)
+        // Fed past the ring's priming (Windows 4.0.1): a read, a write and
+        // its margin, and read past the first read's fade in.
+        let block = [Float](repeating: 0.5, count: 1024)
+        for _ in 0..<4 {
+            block.withUnsafeBufferPointer {
+                confidence.offer($0.baseAddress!, frames: 512)
+            }
         }
         confidence.readAir(frames: 16, into: heard)
         check("a confidence feed answers SILENCE to the air",
               heard[0] == 0 && heard[31] == 0)
         confidence.readMonitor(frames: 16, into: heard)
         check("and the presenter really hears it",
-              near(Double(heard[0]), 0.5, 0.001), "\(heard[0])")
+              near(Double(heard[30]), 0.5, 0.001), "\(heard[30])")
         check("it is never on air in its own right", !confidence.config.onAir)
         confidence.stop()
         confidence.readMonitor(frames: 16, into: heard)
@@ -386,10 +396,26 @@ extension SelfTest {
         check("one sound card builds no monitor bus",
               one.mixers.values.allSatisfy { $0.monitorTap == nil && $0.monitorFeed == nil })
 
-        // With a bank on a card of its own, that card's show is offered to the
-        // card the presenter listens on, and the listening one is not offered
-        // its own show back.
-        let two = MixerGroup(mainDeviceUID: nil, bankDevices: [C.bankBeds: "second-card"])
+        // Cards the self test pretends this Mac has. Without them every one is
+        // "not here", and a missing card is never given a mixer (3.10.1).
+        let table: [String: UInt32] = ["second-card": 2, "headphones": 3, "one-card": 4]
+        let fake = Cards(resolve: { uid in uid.map { table[$0] } ?? 100 }, name: { $0 })
+
+        // **Windows 3.10.1.** A bank on a card of its own, with no card chosen
+        // to listen on, stays on its own: the main card is NOT handed the
+        // other card's show, or a desk could not ride it.
+        let alone = MixerGroup(mainDeviceUID: nil, bankDevices: [C.bankBeds: "second-card"],
+                               cards: fake)
+        alone.wireMonitor()
+        check("two cards and no card to listen on build no monitor bus",
+              alone.mixers.count == 2
+              && alone.mixers.values.allSatisfy { $0.monitorTap == nil && $0.monitorFeed == nil },
+              "\(alone.mixers.count) mixers")
+
+        // With a card to listen on, every other card's show is offered to it,
+        // and the listening one is not offered its own show back.
+        let two = MixerGroup(mainDeviceUID: nil, bankDevices: [C.bankBeds: "second-card"],
+                             monitorDeviceUID: "headphones", cards: fake)
         two.wireMonitor()
         let listening = two.monitorMixer
         check("the card you listen on drains the bus", listening.monitorFeed != nil)
@@ -410,14 +436,14 @@ extension SelfTest {
         // carried across a File Open, and read by nothing: monitoring came out
         // of the main card whatever the board said.
         let named = MixerGroup(mainDeviceUID: nil, bankDevices: [:],
-                               monitorDeviceUID: "headphones")
+                               monitorDeviceUID: "headphones", cards: fake)
         check("a named monitor card gets a mixer of its own",
               named.monitor != nil && named.monitor !== named.primary)
         check("and it is the one a cue goes to",
               named.monitorMixer === named.monitor)
         let shared = MixerGroup(mainDeviceUID: "one-card",
                                 bankDevices: [C.bankBeds: "one-card"],
-                                monitorDeviceUID: "one-card")
+                                monitorDeviceUID: "one-card", cards: fake)
         check("a monitor card the show already uses is that mixer, not a second one",
               shared.monitorMixer === shared.primary && shared.mixers.count == 1,
               "\(shared.mixers.count)")

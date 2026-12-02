@@ -852,6 +852,67 @@ timeline, counted in sound, simply joins up.
 against VoiceOver**: Tony to confirm with VO+M on Start recording. A key
 equivalent does not track the menu, so keys are still answered at once.
 
+## Level with Windows 4.0.1, on 2 December 2026
+
+Mac 4.0.1 took Windows 3.10.1, 4.0.0 and 4.0.1 in one release, from
+`docs/MAC-PICKUP-4.0.0.md`, `docs/MAC-PICKUP-4.0.1.md` and a full audit of
+both codebases. What is worth knowing before touching any of it:
+
+**Two Mac only holes were worse than anything Windows had.** Who is listening
+sent `Authorization: Basic` with the Icecast SOURCE password to whatever
+`stream_stats_url` a board named, and video keys were filed by platform with
+no server at all, so a board saying `youtube` with its own `video_host` got
+the user's YouTube key over plain RTMP. Keys are now tied to a server
+(`KeyTies.swift`, `Secrets.keyFor`), ported rule for rule from `secrets.py`
+and cross checked; the tie is in the keychain item's generic attribute and the
+server in its comment so Keychain Access shows it. YouTube and Facebook are
+pinned to their own ingest when a board or station loads.
+
+**`this computer.json` has two writers and both MERGE.** `BoardFiles`
+(`board_folder`) and `MachineState` (`upgrade_trusted`, `record_folders`,
+`record_folders_said`, `told_onair_and_mic_moved`) each read the file and
+write back only their own keys. A writer that saves a fresh dictionary
+deletes the other's keys.
+
+**The on air sound is a port, and the cross check proves it to the line.**
+`OnAirSound.swift` (TruePeakCeiling, the leveller, ProgramChain) and
+`Loudness.swift` (BS.1770 through Bluestein, because numpy's rfft takes any
+length and vDSP's DFT does not) are compared against the real `dsp.py` and
+`loudness.py` by the `onair` cross check: 13109 lines, identical. One chain
+per consumer, each with its own state; settings reach the real time side
+through `OnAirControl`, which the audio thread only ever TRIES to lock.
+
+**`AudioRing` is now a port of `micinput._Ring`**, priming, slack, drift
+splices and the rescue, not the old zero padding ring. Programs keep 30 ms,
+cards and the microphone 5 ms. `RateAdapter` reads each monitor member at its
+own rate. A tap that stops being read is cleared so it primes afresh.
+
+**`MixerGroup.rebuild` touches no Core Audio**, because it runs inside the
+launch event (see Devices above). Card lookups happen in `settle()`, at the
+start of `start()`. A missing bank card goes to the main mixer, a missing
+monitor card means no monitor card, and with no monitor card chosen NOTHING is
+gathered onto the main card: the 3.10.1 fault in its Mac shape.
+
+**The send loop guard is by UID and transport type, not by name**, because a
+Mac virtual cable is one device with both directions under one UID and so is
+a USB headset. Only a shared UID whose transport is virtual is refused, with a
+name fallback for drivers that report another transport (`LoopGuard.swift`).
+
+**The player follows the track on air by identity** (`PlaylistPlayer.resync`).
+Removing or moving a row above it never adjusted the index at all on the Mac.
+Windows adjusts it by hand in each path; finding the same object again is the
+same answer and cannot miss a path.
+
+**`Screens.sawBlankCapture` is published AFTER the black frames are cleared.**
+The other way round, anything that read `provedBlank` and then asked for a
+frame got the black one; the self test caught it one run in three.
+
+**The cross check's `boardvideo` case had not compiled since 3.10.0**
+(`BoardPaths.swift` was missing from its list) and nobody noticed because
+nothing had the venv. Model files must not reach the window: the window half
+of the loop guard is `MainWindowLoopGuard.swift` and `Board.webAddress` lives
+in `KeyTies.swift` for that reason.
+
 ## Still to do
 
 - **Measure the speech wait after a menu against VoiceOver.** 0.4 seconds is
@@ -873,9 +934,11 @@ equivalent does not track the menu, so keys are still answered at once.
 - **Test the cable has not been pressed against a real cable** from the
   window. `--check-send` has, and the judging is cross checked against
   Windows' `cabletest.py`.
-- **Artist - Title is Mac first.** `stream_title_format` is a board key the
-  Windows copy does not know, and Windows' `to_dict` drops unknown keys, so a
-  board saved on Windows goes back to Title by Artist until Windows adds it.
+- **Tried for real only by a person**: the on air sound and the quick compare
+  heard on a real stream, the voice side picker and the talk duck on a real
+  two input interface, the loop guard against real BlackHole or Loopback
+  devices, the first Command+B confirmation of a custom key, and Delete,
+  Option+Return and Command+I pressed in the running order.
 - **Hosting Audio Units in the voice chain**, the Mac's answer to the Windows
   VST3 hosting. The entitlement for it is already in place
   (`disable-library-validation`), the parameter list the chain uses is the

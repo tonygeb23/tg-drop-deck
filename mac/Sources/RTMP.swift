@@ -36,6 +36,7 @@
 
 import Foundation
 import Network
+import Security
 
 enum RTMPError: Error, CustomStringConvertible {
     case badURL
@@ -54,6 +55,10 @@ enum RTMPError: Error, CustomStringConvertible {
     case unreachable(String)
     /// The TLS handshake failed.
     case insecure(String)
+    /// The server's certificate did not check out, so nothing was sent: not
+    /// the key, not a byte of RTMP. Fatal, never retried: a server that
+    /// cannot prove who it is will not prove it on the next attempt either.
+    case certificate
     /// The far end closed the connection.
     case hungUp
     /// The far end closed the connection AFTER the publish command went out,
@@ -78,14 +83,22 @@ enum RTMPError: Error, CustomStringConvertible {
         case .notFound(let why): return why
         case .unreachable(let why): return why
         case .insecure(let why): return why
+        case .certificate: return RTMPError.certificateRefused
         case .hungUp: return "the server closed the connection"
         case .keyRefused:
             return "the server would not take the stream key. Check it has been "
                  + "copied in full and has not expired"
-        case .timedOut: return "the server did not answer in time"
+        case .timedOut: return "the server did not answer"
         case .tooLarge: return "the server sent something too large"
         }
     }
+
+    /// Windows' `rtmpsrelay.CERT_REFUSED`, said after "Could not go on air.".
+    /// It says the KEY is not the problem, because a refusal next to a stream
+    /// key otherwise reads as a wrong key, and it contains "certificate could
+    /// not be checked", which `Retry.refusedWords` lists.
+    static let certificateRefused = "the server's certificate could not be checked, so "
+        + "nothing was sent and your stream key never left this machine"
 
     /// What a streamer should do about it. A refusal is the far end saying
     /// no, and saying it again will not help; see `Retry.isFatal`.
@@ -97,7 +110,7 @@ enum RTMPError: Error, CustomStringConvertible {
     var fault: StreamFault {
         switch self {
         case .refused(let why): return Retry.sortRefusal(why)
-        case .badURL, .notRTMP, .keyRefused: return .refused(description)
+        case .badURL, .notRTMP, .keyRefused, .certificate: return .refused(description)
         case .notFound: return .notFound(description)
         default: return .dropped(description)
         }
@@ -361,7 +374,10 @@ final class RTMPClient {
     static let preHandshakeLimit = 3073 + RTMPChunkReader.maxMessage
 
     private var connection: NWConnection?
-    private let queue = DispatchQueue(label: "app.tgstudios.dropdeck.rtmp")
+    /// Where the socket's completions run. The worker waits on them through a
+    /// semaphore, which passes no priority on, so this has the worker's own
+    /// QoS or a busy machine leaves the sound waiting on a lower thread.
+    private let queue = DispatchQueue(label: "app.tgstudios.dropdeck.rtmp", qos: .userInitiated)
     private var outChunkSize = 4096
     private var transaction: Double = 1
     /// The last timestamp written on each chunk stream, for the type 1 header.
@@ -404,6 +420,13 @@ final class RTMPClient {
     private var port: UInt16 = 1935
     private var app = ""
     private var secure = false
+    /// Set by the certificate check when the server's certificate did not
+    /// check out, so the failure that follows is called what it is.
+    private var certRefused = false
+    /// Set by `close()`, so an `open()` that had not yet made its connection
+    /// when Command+B came off air gives up instead of running to its
+    /// deadline (the stop before open race).
+    private var closed = false
     private var tcURL: String
 
     init(url: String, key: String) {
@@ -585,14 +608,20 @@ final class RTMPClient {
         guard let port = NWEndpoint.Port(rawValue: self.port), self.port > 0 else {
             throw RTMPError.badURL
         }
-        let parameters: NWParameters = secure ? .tls : .tcp
+        let parameters: NWParameters = secure ? NWParameters(tls: certificateCheck())
+                                              : .tcp
         // Nagle would hold a small chunk back waiting for company, which on a
         // 30 fps stream is a frame of latency for nothing.
         if let tcp = parameters.defaultProtocolStack.internetProtocol as? NWProtocolTCP.Options {
             tcp.noDelay = true
         }
         let made = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
-        lock.lock(); connection = made; lock.unlock()
+        lock.lock()
+        let stopped = closed
+        if !stopped { connection = made }
+        lock.unlock()
+        // Hung up before there was anything to hang up: nothing is started.
+        if stopped { throw RTMPError.hungUp }
 
         let ready = DispatchSemaphore(value: 0)
         let settle = NSLock()
@@ -612,9 +641,9 @@ final class RTMPClient {
             // WAITING for a better network, not failed, and this used to sit
             // the whole timeout out and then say the server "did not answer".
             case .waiting(let error):
-                finish(Self.openError(error))
+                finish(self?.refusedCertificate == true ? .certificate : Self.openError(error))
             case .failed(let error):
-                finish(Self.openError(error))
+                finish(self?.refusedCertificate == true ? .certificate : Self.openError(error))
                 self?.markClosed()
             case .cancelled:
                 finish(.hungUp)
@@ -630,6 +659,35 @@ final class RTMPClient {
         }
         settle.lock(); let why = failure; settle.unlock()
         if let why { throw why }
+    }
+
+    /// TLS that checks the server's certificate the way the system does,
+    /// trust and host name both, and REMEMBERS when it did not check out.
+    /// The default options already refused a bad certificate; what they could
+    /// not do is say so, so it was retried for ever as a connection failure.
+    /// The key only ever travels in publish, after the connection is ready.
+    private func certificateCheck() -> NWProtocolTLS.Options {
+        let tls = NWProtocolTLS.Options()
+        let name = host
+        let checking = queue
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, {
+            [weak self] _, trust, complete in
+            let ref = sec_trust_copy_ref(trust).takeRetainedValue()
+            SecTrustSetPolicies(ref, SecPolicyCreateSSL(true, name as CFString))
+            SecTrustEvaluateAsyncWithError(ref, checking) { _, ok, _ in
+                if !ok, let self {
+                    self.lock.lock(); self.certRefused = true; self.lock.unlock()
+                }
+                complete(ok)
+            }
+        }, checking)
+        return tls
+    }
+
+    /// Whether the certificate check refused this server.
+    var refusedCertificate: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return certRefused
     }
 
     /// What stopped a socket opening, sorted the way the key check needs it.
@@ -1094,6 +1152,7 @@ final class RTMPClient {
     /// worth saying to a server that is about to see the socket close.
     func close() {
         lock.lock()
+        closed = true
         connected = false
         let made = connection
         connection = nil

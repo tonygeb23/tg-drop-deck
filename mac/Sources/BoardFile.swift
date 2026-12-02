@@ -83,6 +83,86 @@ enum BoardFiles {
         }
     }
 
+    // ------------------------------------------- where Save As starts ---
+
+    /// Things about THIS computer that never travel in a board file, beside
+    /// the board in the settings folder. Windows' `MACHINE_FILE`, the same
+    /// name and shape, so either copy's keys survive the other's writes:
+    /// every write here reads the file first and changes one key.
+    static let thisComputerFile = "this computer.json"
+
+    /// What `this computer.json` holds, or an empty dictionary.
+    static func readThisComputer(configDir: String = Board.configDir()) -> [String: Any] {
+        let file = (configDir as NSString).appendingPathComponent(thisComputerFile)
+        guard let data = FileManager.default.contents(atPath: file),
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let dict = raw as? [String: Any] else { return [:] }
+        return dict
+    }
+
+    /// Write `this computer.json` beside then swap. True when it landed.
+    @discardableResult
+    static func writeThisComputer(_ state: [String: Any],
+                                  configDir: String = Board.configDir()) -> Bool {
+        let files = FileManager.default
+        try? files.createDirectory(atPath: configDir, withIntermediateDirectories: true)
+        let target = (configDir as NSString).appendingPathComponent(thisComputerFile)
+        let temp = target + ".tmp"
+        defer { try? files.removeItem(atPath: temp) }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: state,
+                                                  options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: URL(fileURLWithPath: temp))
+            if files.fileExists(atPath: target) {
+                _ = try files.replaceItemAt(URL(fileURLWithPath: target),
+                                            withItemAt: URL(fileURLWithPath: temp))
+            } else {
+                try files.moveItem(atPath: temp, toPath: target)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Write down the folder a board was just saved in, for Save board as to
+    /// start in. Windows' `remember_board_folder`: a folder of the user's
+    /// only, never the settings folder, where a board with no name yet is
+    /// kept and autosaved, because that is a folder nobody chose and nobody
+    /// sees. Written only when it changes, because every save comes here.
+    @discardableResult
+    static func rememberBoardFolder(_ path: String?, configDir: String = Board.configDir()) -> Bool {
+        guard let path, !path.isEmpty else { return false }
+        let folder = (((path as NSString).expandingTildeInPath as NSString).standardizingPath
+                      as NSString).deletingLastPathComponent
+        if Board.samePath(folder, configDir) { return false }
+        var state = readThisComputer(configDir: configDir)
+        if let known = state["board_folder"] as? String, Board.samePath(known, folder) {
+            return true
+        }
+        state["board_folder"] = folder
+        return writeThisComputer(state, configDir: configDir)
+    }
+
+    /// That folder, or nil when no board has been saved in one yet.
+    static func rememberedBoardFolder(configDir: String = Board.configDir()) -> String? {
+        guard let folder = readThisComputer(configDir: configDir)["board_folder"] as? String,
+              !folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return folder
+    }
+
+    /// Where Save board as starts: the folder a board was last saved in, or
+    /// Documents. A remembered folder that does not answer quickly, a volume
+    /// that has gone, is Documents too. Windows' `_save_as_folder`.
+    static func saveAsFolder(configDir: String = Board.configDir(),
+                             reach: (String) -> Bool? = { existsQuickly($0) }) -> String {
+        if let folder = rememberedBoardFolder(configDir: configDir), reach(folder) == true {
+            return folder
+        }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path
+            ?? NSHomeDirectory()
+    }
+
     /// The board a command line check should look at: the one the app would
     /// open, which is the remembered one when it is there. `--check-sources`
     /// and `--check-stream-key` read board.json and nothing else until 3.8.4,
@@ -344,6 +424,9 @@ enum BoardFiles {
         // usual path was read, so what is there now is written down rather
         // than owned.
         chosen.claimPath(usual, unreadable: untouchable)
+        // Nobody named this one either, so Command S asks, now and after a
+        // restart (Windows' first run).
+        chosen.neverNamed = true
         return Startup(board: chosen, note: notes.joined(separator: ". "),
                        loadedDemo: loadedDemo, pinned: pinned)
     }
@@ -394,10 +477,46 @@ final class BoardKeeper {
             // A place somebody chose is the board from now on.
             if target != nil { pinned = nil }
             remember(saved)
+            failureSaid = false
             return .saved(saved)
         } catch {
+            failureReason = BoardKeeper.reason(error)
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// A failed autosave has been said, and is not said again until a save
+    /// works or another board arrives. Windows' `_save_failure_said`.
+    var failureSaid = false
+    /// Why the last save failed, in words that can be said. Never a path.
+    private(set) var failureReason = "the file could not be written"
+    /// The board's file changed while a box was open over the board, so it
+    /// is looked at again when that closes. Windows' `_board_check_waiting`.
+    var checkWaiting = false
+
+    /// Why a save failed, for a sentence. Windows' three, with the system
+    /// named for this one, and never the error's own text, which carries the
+    /// whole path.
+    static func reason(_ error: Error) -> String {
+        if case BoardSaveError.readOnly? = error as? BoardSaveError {
+            return "the file is marked read only"
+        }
+        let ns = error as NSError
+        let refused: Set<Int> = [NSFileWriteNoPermissionError, NSFileReadNoPermissionError]
+        if (ns.domain == NSCocoaErrorDomain && refused.contains(ns.code))
+            || (ns.domain == NSPOSIXErrorDomain && (ns.code == Int(EACCES) || ns.code == Int(EPERM))) {
+            return "macOS would not let Drop Deck write to it"
+        }
+        return "the file could not be written"
+    }
+
+    /// The autosave's failure, said once, for the window to announce. Nil
+    /// when it has been said already.
+    func failureLine() -> String? {
+        guard !failureSaid else { return nil }
+        failureSaid = true
+        return "\(BoardKeeper.boardSaid(board.path, configDir: configDir)) could not be saved: "
+             + "\(failureReason). Your changes are still here, and Command S tries again"
     }
 
     /// The save on the way out, from closing the window AND from quitting.
@@ -511,6 +630,7 @@ final class BoardKeeper {
     func giveNewHome(_ name: String = "New board") -> String {
         let home = BoardKeeper.newHome(name, configDir: configDir)
         board.claimPath(home)
+        board.neverNamed = true
         board.dirty = false
         freshHome = home
         unstarted = true
@@ -528,11 +648,15 @@ final class BoardKeeper {
 
     /// The file a not yet named board is in, when it is ours to remove.
     ///
-    /// Only the file this session gave this very board, that the board
-    /// itself wrote, and that nothing has changed since. Anything else at
-    /// that path is somebody's own and is left alone.
+    /// **Asked of the file itself, not of this session's memory** (Windows
+    /// 4.0.1, Mark, 24 November 2026): the board says it has never been
+    /// named, it is in the settings folder, where `giveNewHome` puts such a
+    /// board, this board wrote or read it, and nothing has changed it since.
+    /// A restart between File, New and Save board as used to leave the "New
+    /// board" twin behind for good. Anything else is somebody's own.
     func leftoverHome() -> String? {
-        guard let home = freshHome, Board.samePath(home, board.path),
+        guard let home = board.path, board.neverNamed,
+              Board.inConfigDir(home, configDir: configDir),
               case .stamp? = board.disk,
               FileManager.default.fileExists(atPath: home),
               !board.changedOnDisk() else { return nil }
@@ -545,8 +669,15 @@ final class BoardKeeper {
     /// leave a twin.
     func saveAs(_ target: String) -> Outcome {
         let leftover = leftoverHome()
+        // Named from now on, in the file about to be written as well, and
+        // put back if the save does not land.
+        let wasUnnamed = board.neverNamed
+        board.neverNamed = false
         let outcome = save(to: target)
-        guard case .saved(let saved) = outcome else { return outcome }
+        guard case .saved(let saved) = outcome else {
+            board.neverNamed = wasUnnamed
+            return outcome
+        }
         forgetNewHome()
         if let leftover, !Board.samePath(leftover, saved),
            Board.samePath(BoardFiles.rememberedBoardPath(configDir: configDir), saved) {
@@ -595,8 +726,10 @@ final class BoardKeeper {
             let copy = try board.save(to: board.sidecarPath())
             pinned = original ?? Board.defaultBoardPath()
             remember(copy)
+            failureSaid = false
             return .keptBeside(original: original, copy: copy)
         } catch {
+            failureReason = BoardKeeper.reason(error)
             return .failed(error.localizedDescription)
         }
     }
@@ -606,6 +739,9 @@ final class BoardKeeper {
     /// the whole point of copying a board in.
     func remember(_ saved: String) {
         BoardFiles.rememberBoardPath(pinned ?? saved, configDir: configDir)
+        // And the folder, for Save board as to start in. Never the settings
+        // folder: see `BoardFiles.rememberBoardFolder`.
+        BoardFiles.rememberBoardFolder(saved, configDir: configDir)
     }
 
     /// A board somebody opened is their choice, so nothing pinned earlier in
@@ -620,7 +756,8 @@ final class BoardKeeper {
     static func sentence(_ outcome: Outcome, quiet: Bool) -> String? {
         switch outcome {
         case .saved(let path):
-            return quiet ? nil : "Saved to \((path as NSString).lastPathComponent)"
+            // By its name, no ".json", as Save board as says it (Windows).
+            return quiet ? nil : "Saved \(BoardFiles.boardWords(path))"
         case .keptBeside(let original, _):
             return BoardFiles.keptBeside(original)
         case .leftAlone(let original):

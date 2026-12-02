@@ -50,6 +50,55 @@ enum BoardExport {
         return out
     }
 
+    /// A board's dictionary with what is the user's own left out, for an
+    /// export. Windows' `board.for_export`, plus the Mac's own key.
+    ///
+    /// An export is made to be handed to somebody. The Icecast password and
+    /// a stream key the keychain refused are in a board's own file so the
+    /// board works; in an export they would let whoever receives it
+    /// broadcast as the user. `mac_video_key_server` goes with the key it
+    /// names. The recording folder and the last folders sounds and running
+    /// orders came from are paths with the user's name in them, and so is a
+    /// file the words on the picture are read from. Every saved station is
+    /// cleaned the same way, because each carries its own copy.
+    static func forExport(_ data: [String: Any]) -> [String: Any] {
+        var out = data
+        func clean(_ entry: inout [String: Any]) {
+            for field in ["stream_password", "video_key", "mac_video_key_server"]
+            where entry[field] != nil {
+                entry[field] = ""
+            }
+            if var places = entry["text_places"] as? [String: Any] {
+                for (key, spot) in places {
+                    if var spot = spot as? [String: Any] {
+                        spot["file"] = ""
+                        places[key] = spot
+                    }
+                }
+                entry["text_places"] = places
+            }
+        }
+        clean(&out)
+        for field in ["record_folder", "last_sound_dir", "last_playlist_dir"] { out[field] = "" }
+        // An export is put where somebody chose, under a name they gave it.
+        out["never_named"] = false
+        // A Windows voice plugin by its file name alone: its folder has the
+        // user's own name in it. The receiving computer finds its own copy.
+        if var voice = out["voice_settings"] as? [String: Any],
+           let plugin = voice["plugin"] as? String, !plugin.isEmpty {
+            voice["plugin"] = BoardPaths.basename(plugin)
+            out["voice_settings"] = voice
+        }
+        if let stations = out["stream_stations"] as? [Any] {
+            out["stream_stations"] = stations.map { item -> Any in
+                guard var station = item as? [String: Any] else { return item }
+                clean(&station)
+                return station
+            }
+        }
+        return out
+    }
+
     /// What an exported board and its folder are called, before anybody
     /// types a name. The settings folder's own board is board.json, and a
     /// folder called "board" in somebody's Google Drive says nothing about
@@ -144,6 +193,28 @@ enum BoardExport {
             }
         }
 
+        // The picture travels the way a sound does, beside the sounds, so
+        // the export carries no path from this computer, for the board and
+        // for each station. One that is not there is left out rather than
+        // carried as somebody's folder. Not counted as a sound (Windows).
+        var pictures: [String: String] = [:]
+        let stationEntries = (data["stream_stations"] as? [Any] ?? []).compactMap {
+            $0 as? [String: Any] }
+        for entry in [data] + stationEntries {
+            guard let path = entry["picture_file"] as? String, !path.isEmpty else { continue }
+            let key = (path as NSString).standardizingPath.lowercased()
+            if pictures[key] != nil { continue }
+            var isDir: ObjCBool = false
+            if files.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue {
+                let dest = destination(BoardPaths.basename(path), folder: false)
+                pictures[key] = dest
+                plan.append((path, dest))
+            } else {
+                pictures[key] = ""
+            }
+        }
+        let pictureCopies = Set(pictures.values.filter { !$0.isEmpty })
+
         func size(_ path: String) -> Int64 {
             ((try? files.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
         }
@@ -154,19 +225,36 @@ enum BoardExport {
             let bytes = size(source)
             do {
                 done = try copy(source, to: dest, done: done, total: total, progress: progress)
-                copied += 1
+                if !pictureCopies.contains(dest) { copied += 1 }
             } catch let stop as ExportStopped {
                 throw stop
             } catch {
-                missing.append(source)
                 done += bytes
+                if pictureCopies.contains(dest) {
+                    for (key, moved) in pictures where moved == dest { pictures[key] = "" }
+                    continue
+                }
+                missing.append(source)
                 for (key, moved) in mapping where moved == dest { mapping.removeValue(forKey: key) }
             }
         }
 
-        let written = BoardPaths.mapSoundPaths(data) { path in
+        var written = BoardPaths.mapSoundPaths(data) { path in
             let moved = mapping[(path as NSString).standardizingPath.lowercased()] ?? path
             return BoardPaths.portable(moved, base: target)
+        }
+        func carriedPicture(_ entry: inout [String: Any]) {
+            guard let path = entry["picture_file"] as? String, !path.isEmpty else { return }
+            let moved = pictures[(path as NSString).standardizingPath.lowercased()] ?? ""
+            entry["picture_file"] = moved.isEmpty ? "" : BoardPaths.portable(moved, base: target)
+        }
+        carriedPicture(&written)
+        if let stations = written["stream_stations"] as? [Any] {
+            written["stream_stations"] = stations.map { item -> Any in
+                guard var station = item as? [String: Any] else { return item }
+                carriedPicture(&station)
+                return station
+            }
         }
         let json = try JSONSerialization.data(withJSONObject: written,
                                               options: [.prettyPrinted, .sortedKeys])

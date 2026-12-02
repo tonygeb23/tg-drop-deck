@@ -69,7 +69,7 @@ SOURCES = {
     "health": ["Constants.swift", "KeyMap.swift", "Colours.swift",
                "Health.swift"],
     "preflight": ["Constants.swift", "KeyMap.swift", "Colours.swift",
-                  "StreamServers.swift", "Preflight.swift"],
+                  "StreamServers.swift", "Secrets.swift", "Preflight.swift"],
     "streamhelp": ["Constants.swift", "KeyMap.swift", "Colours.swift",
                    "StreamHelp.swift"],
     "secrets": ["Constants.swift", "KeyMap.swift", "Colours.swift",
@@ -113,7 +113,20 @@ SOURCES = {
                    "AppUpdate.swift", "StreamServers.swift", "Preflight.swift",
                    "Health.swift", "StreamHelp.swift", "Overlay.swift",
                    "Picture.swift", "Camera.swift", "Screen.swift",
-                   "Permissions.swift", "MicDiag.swift"],
+                   "Permissions.swift", "MicDiag.swift",
+                   # Windows 4.0.0's sound, which the board, the slots, the
+                   # mixer and the consumers now reach.
+                   "ConstantsSound.swift", "Loudness.swift", "OnAirSound.swift",
+                   "BoardSound.swift", "MicVoice.swift",
+                   # The stream key ties and the behind watch (4.0.0, 4.0.1).
+                   "KeyTies.swift", "StreamWatch.swift", "AudioRing.swift", "RateAdapter.swift", "LoopGuard.swift", "VirtualDevice.swift", "Send.swift",
+                   # Playlist.swift has needed it since 3.10.0's relative
+                   # paths, and this case did not compile without it.
+                   "BoardPaths.swift"],
+    # The on air sound and loudness matching, against dsp.ProgramChain,
+    # dsp.TruePeakCeiling and loudness.py. Pure arithmetic: nothing opened.
+    "onair": ["Constants.swift", "KeyMap.swift", "Colours.swift",
+              "ConstantsSound.swift", "Loudness.swift", "OnAirSound.swift"],
 }
 
 #: Differences that are CORRECT, declared one at a time with the reason.
@@ -157,7 +170,7 @@ EXPECTED = {
     ],
     # Longest first, so "Control Shift B" is not eaten by "Control B".
     "streamhelp": [
-        ("Control Shift P", "Command Comma",
+        ("Control P", "Command Comma",
          "Preferences. The Mac idiom is Command Comma and Command P is kept as "
          "the Windows alias, so the instruction names the one a Mac user will "
          "reach for"),
@@ -166,7 +179,7 @@ EXPECTED = {
          "go live on the radio station. The same key: Option is what Alt is "
          "called on a Mac"),
         ("Control Shift F", "Command Shift F", "what the camera can see"),
-        ("CONTROL B", "COMMAND B", "go live, in the shouted YouTube warning"),
+
         ("Control B", "Command B", "go live"),
         ("If Windows is refusing, turn the camera on for desktop apps in "
          "Windows privacy settings.",
@@ -282,24 +295,18 @@ DIVERGENCES = [
     # longer decides anything about Control B. Written in the Mac's key names,
     # because EXPECTED has already been applied when these are.
     ("streamhelp",
-     "Tick Go live here when I press Command B, so Command B sends the show "
-     "to this platform rather than to your radio station.",
-     "Command B sends the show to this platform and Option Shift B sends it "
-     "to your radio station, so there is nothing to tick.",
-     "streamhelp.py AFTER still tells people to tick a box so Control B goes "
-     "to the platform. Since 3.8.2 Control B goes to the video platform "
-     "whatever the box says, and the box only moves Streaming location"),
-    ("streamhelp",
-     "with a dot beside the one Command B will use, and the Go live here when "
-     "I press Command B box on the Video streaming page is the same setting.",
-     "with a dot beside the one you last went live to, and the Streaming "
-     "location is this platform box on the Video streaming page is the same "
-     "setting.",
-     "the Control B goes to the wrong place entry names a dot beside 'the one "
-     "Control B will use', and Control B always uses the video platform now. "
-     "The dot is the destination last gone live to. The Mac box is called "
-     "Streaming location is this platform, because Go live here when I press "
-     "Command B stopped being true"),
+     "location shows both, with a dot beside the one used last, and that is "
+     "the one Command Shift B tells you about while you are off air. The Go "
+     "live here when I press Command B box on the Video streaming page moves "
+     "the same dot.",
+     "location shows both, with a dot beside the one used last, and that is "
+     "the one Command Shift B tells you about while you are off air. The "
+     "Streaming location is this platform box on the Video streaming page "
+     "moves the same dot.",
+     "the box's name. Windows still calls it Go live here when I press Control "
+     "B, which its own key split made untrue: Control B always goes to the "
+     "video platform. The Mac box is called Streaming location is this "
+     "platform"),
 ]
 
 
@@ -314,7 +321,7 @@ NEEDS_LAME = {"boardvideo"}
 #: Frameworks per case. Only what the sources above actually need.
 FRAMEWORKS = {
     "health": ["AppKit", "Carbon"],
-    "preflight": ["AppKit", "Carbon"],
+    "preflight": ["AppKit", "Carbon", "Security"],
     "streamhelp": ["AppKit", "Carbon"],
     "secrets": ["AppKit", "Carbon", "Security"],
     "keycheck": ["AppKit", "Carbon", "Security", "Network"],
@@ -323,6 +330,7 @@ FRAMEWORKS = {
     "shotcheck": ["AppKit", "Carbon", "Security", "CoreText", "CoreGraphics",
                   "CoreVideo", "CoreMedia", "VideoToolbox", "AVFoundation",
                   "ScreenCaptureKit", "ImageIO", "UniformTypeIdentifiers"],
+    "onair": ["AppKit", "Carbon", "Accelerate", "AVFoundation"],
     "boardvideo": ["AppKit", "Carbon", "Security", "AVFoundation",
                    "AudioToolbox", "CoreAudio", "Accelerate",
                    "UniformTypeIdentifiers", "Network", "CoreText",

@@ -41,6 +41,7 @@ extension SelfTest {
         testStreamKeyRules()
         testCameraPlaceholder()
         runBoardTravelChecks(scratch)
+        runBoardFourChecks(scratch, config: config)
     }
 
     // ------------------------------------------------------ the channel ---

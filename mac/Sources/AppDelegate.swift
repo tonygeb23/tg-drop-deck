@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var recordItem: NSMenuItem!
     private var recordVideoItem: NSMenuItem!
     private var pauseRecordingItem: NSMenuItem!
+    private var onAirCompareItem: NSMenuItem!
     private var sendItem: NSMenuItem!
     private var sendMonitorItem: NSMenuItem!
     private var virtualDeviceItem: NSMenuItem!
@@ -35,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var loopItem: NSMenuItem!
     private var muteSourcesItem: NSMenuItem!
     private var soloItem: NSMenuItem!
+    /// Add songs to the end, whose key a bank 4 pad may hold (Windows'
+    /// `_KEYS_PADS_KEEP`), and the menu it is on.
+    private var addSongsItem: NSMenuItem?
+    private var playlistMenu: NSMenu?
     /// What each command's menu item does, filled in as the menus are built.
     /// The alias keys are sent here rather than to a second switch that would
     /// drift away from the menu within a release.
@@ -88,6 +93,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main = MainWindow(board: board)
         main.startupBoardNote = startup.note
         main.loadedDemo = startup.loadedDemo
+        // Both before anything reads the board's keys or folder (Windows
+        // 4.0.0): the first start's tie, then what the board was refused.
+        main.trustOwnBoardOnce()
+        let refused = main.secureBoardNotes().joined(separator: ". ")
+        if !refused.isEmpty {
+            main.startupBoardNote = main.startupBoardNote.isEmpty
+                ? refused : MainWindow.withSentence(main.startupBoardNote, refused)
+        }
         main.keeper.pinned = startup.pinned
         main.keeper.noteStartingVersion()
         trace("window built")
@@ -114,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // at startup as on File, Open (Ali Moosa, 16 October 2026).
             self.main.viewForBoard()
             self.main.announceStartup()
+            self.main.tellWhatsNewOnce()
             self.warnAboutFunctionKeys()
             self.main.startupHousekeeping()
             self.askForWhatTheBoardNeeds()
@@ -459,6 +473,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Playlist
         let plItem = NSMenuItem()
         let pl = NSMenu(title: "Playlist")
+        playlistMenu = pl
+        pl.delegate = self
         pl.addItem(item("Go to the playlist", .viewPlaylist, #selector(goPlaylist)))
         pl.addItem(item("Go to the soundboard", .viewBoard, #selector(goBoard)))
         pl.addItem(item("Swap between the two", .viewNext, #selector(swapViews)))
@@ -468,7 +484,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // takes text has the focus. Same key, same result, and it no longer
         // takes the key away from every text box in the app.
         pl.addItem(plain("Paste songs from the clipboard", #selector(pastePlaylist)))
-        pl.addItem(plain("Add songs to the end...", #selector(addSongs)))
+        // Option Shift A, unless a bank 4 pad on this board had it first:
+        // the pad keeps it, and the label says whose it is.
+        addSongsItem = item("Add songs to the end...", .playlistAdd, #selector(addSongs))
+        pl.addItem(addSongsItem!)
         pl.addItem(item("Insert a drop from a file...", .playlistDropFile, #selector(insertDrop)))
         pl.addItem(item("Insert a random drop", .playlistDropRandom, #selector(insertRandomDrop)))
         pl.addItem(plain("Insert a drop every so many songs...", #selector(insertDropEvery)))
@@ -480,6 +499,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pl.addItem(.separator())
         pl.addItem(item("Play from here", .playlistPlayFromHere, #selector(playFromHere)))
         pl.addItem(item("Go to what is on air", .playlistGotoPlaying, #selector(gotoPlaying)))
+        // Command Shift C was bound and taught with no item to carry it, so
+        // the key reached nothing at all.
+        pl.addItem(item("Cue sheet, what is coming up", .cueSheet, #selector(cueSheet)))
         pl.addItem(plain("Next track", #selector(nextTrack)))
         pl.addItem(plain("Previous track", #selector(previousTrack)))
         pl.addItem(plain("Stop the playlist", #selector(stopPlaylist)))
@@ -506,9 +528,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         air.addItem(goLiveRadioItem)
         air.addItem(item("What the stream is doing", .streamStatus, #selector(streamStatus)))
         air.addItem(item("Who is listening...", .streamStats, #selector(streamStats)))
+        onAirCompareItem = item("Quick compare, on air sound is on", .onAirCompare,
+                                #selector(onAirCompare))
+        onAirCompareItem.toolTip = "Turn the on air sound off for a moment and back on, "
+            + "to hear what it is doing to the show. Not saved"
+        air.addItem(onAirCompareItem)
         air.addItem(item("What the camera can see", .cameraCheck, #selector(cameraCheck)))
         air.addItem(.separator())
-        micItem = item("Microphone on", .micToggle, #selector(toggleMic))
+        // One title, ticked while the microphone is open, as Windows has it.
+        micItem = item("Microphone", .micToggle, #selector(toggleMic))
         air.addItem(micItem)
         air.addItem(item("Microphone settings...", .micSettings, #selector(micSettings)))
         air.addItem(.separator())
@@ -670,12 +698,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                    radioOn: main.streamer.isOn)
         goLiveItem?.title = air.video
         goLiveRadioItem?.title = air.radio
-        micItem?.title = main.mic.isOpen ? "Microphone off" : "Microphone on"
         micItem?.state = main.mic.isOpen ? .on : .off
         recordItem?.title = main.recorder.isRecording ? "Stop recording" : "Start recording"
         recordVideoItem?.title = main.videoRecorder.isRecording
             ? "Stop recording the picture" : "Record the picture and the sound"
         pauseRecordingItem?.title = main.recordingPaused ? "Resume recording" : "Pause recording"
+        main.dressOnAirCompareItem(onAirCompareItem)
         // The On air menu says whether you are sending AND whether you are
         // hearing it, because those are two states you cannot see and the
         // second one explains an echo in your own headphones.
@@ -700,6 +728,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         soloItem?.title = main.sourceGroup.soloed == nil ? "Solo the microphone" : "Drop the solo"
         soloItem?.state = main.sourceGroup.soloed == nil ? .off : .on
         rebuildLiveToMenu()
+        refreshKeyedItems()
+    }
+
+    /// Add songs to the end with its key, or saying which pad has the key
+    /// and with none, so the menu never carries a key that plays a sound.
+    func refreshKeyedItems() {
+        guard let addSongsItem, main != nil else { return }
+        let (title, keyed) = main.keyedTitle("Add songs to the end...", .playlistAdd)
+        if addSongsItem.title != title { addSongsItem.title = title }
+        if keyed, let (key, mods) = KeyMap.menuKey(.playlistAdd) {
+            addSongsItem.keyEquivalent = key
+            addSongsItem.keyEquivalentModifierMask = mods
+        } else {
+            addSongsItem.keyEquivalent = ""
+        }
     }
 
     /// The two destinations, said the way their owner would say them.
@@ -808,6 +851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func toggleRecording() { main.toggleRecording(); refreshAirMenu() }
     @objc func toggleVideoRecording() { main.toggleVideoRecording(); refreshAirMenu() }
     @objc func togglePauseRecording() { main.togglePauseRecording(); refreshAirMenu() }
+    @objc func onAirCompare() { main.onAirCompare(); refreshAirMenu() }
     @objc func sendSetup() { main.toggleSend(); refreshAirMenu() }
     @objc func sendMonitor() { main.toggleSendMonitor(); refreshAirMenu() }
     @objc func sendStatus() { main.saySendStatus() }
@@ -877,6 +921,8 @@ extension AppDelegate: NSMenuDelegate {
             loopItem.state = (slot?.isBed == true && slot?.loop == true) ? .on : .off
         } else if menu === liveToMenu {
             rebuildLiveToMenu()
+        } else if menu === playlistMenu {
+            refreshKeyedItems()
         }
     }
 }

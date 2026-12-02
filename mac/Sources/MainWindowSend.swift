@@ -49,6 +49,7 @@ extension MainWindow {
         // A blank name means everything goes out, and `sendReport` says so.
         let minus = board.sendMinus.trimmingCharacters(in: .whitespaces)
         group.sendMinus = (live && !minus.isEmpty) ? minus : nil
+        armLoopGuard(live: live)
     }
 
     /// Open the send. True if audio is really going out of it.
@@ -67,6 +68,15 @@ extension MainWindow {
         // instead, in Windows' words, and the startup line reads it.
         if let uid = board.sendDeviceUID, AudioDevices.deviceID(forUID: uid) == nil {
             sendFailed = MainWindow.sendMissingLine(board.sendDeviceName)
+            if !quiet { speaker.announce(sendFailed) }
+            return false
+        }
+        // Refused before a card is opened: an open microphone that goes out,
+        // and every sound card source set to go on air (LoopGuard).
+        let loops = LoopGuard.capturesItself(sendUID: board.sendDeviceUID,
+                                             captures: loopCaptures())
+        if !loops.isEmpty {
+            sendFailed = loops.joined(separator: " ")
             if !quiet { speaker.announce(sendFailed) }
             return false
         }
@@ -254,7 +264,7 @@ extension MainWindow {
             // open went with it. Poll for the device rather than sleeping,
             // then put the outputs back before anything asks for a sound.
             let appeared = VirtualDevice.waitToAppear()
-            group.stopAll(fadeOut: 0.0)
+            group.stopAll(fadeOut: 0.0, atOnce: true)
             group.rebuild(mainDeviceUID: board.deviceUID,
                           bankDevices: board.bankDevices,
                           monitorDeviceUID: board.micOutputUID)
@@ -262,6 +272,7 @@ extension MainWindow {
             group.start()
             group.primary.airSource = sourceGroup
             group.monitorMixer.monitorSource = sourceMonitor
+            followOutputRate()
             if sending { startSend(quiet: true) }
             speaker.announceState(appeared
                 ? "\(VirtualDevice.name) is installed and ready. Option+Shift+O "
@@ -337,8 +348,9 @@ extension MainWindow {
         if !board.stream.sendMic {
             // The same rule as the mix minus sentence below: something that is
             // NOT in the send must never be described as though it were.
-            parts.append("Your microphone is switched off on the Streaming page, "
-                + "so your voice is not in it.")
+            // Windows 4.0.1's words: the box is on the Microphone page now.
+            parts.append("Send my microphone is off on the Microphone page "
+                + "of Preferences, so your voice is not in it.")
         }
         let wanted = board.sendMinus.trimmingCharacters(in: .whitespaces)
         if wanted.isEmpty {

@@ -240,6 +240,7 @@ enum AudioFile {
     struct Tags {
         var artist: String?
         var title: String?
+        var album: String?
     }
 
     /// Artist and title out of the file's own tags.
@@ -274,6 +275,9 @@ enum AudioFile {
         }
         if let artist = dictionary[kAFInfoDictionary_Artist] as? String, !artist.isEmpty {
             out.artist = artist
+        }
+        if let album = dictionary[kAFInfoDictionary_Album] as? String, !album.isEmpty {
+            out.album = album
         }
         return out
     }

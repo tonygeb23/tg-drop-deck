@@ -1,5 +1,166 @@
 # Changelog
 
+## 4.0.1 for Mac, 2 December 2026
+
+**The Mac catches up with Windows 4.0.0 and 4.0.1 in one release, and it
+closes two holes that let a board file reach your passwords. If you stream or
+share boards, install this one.** Your board, your sounds and your settings
+are all kept when you update.
+
+### Before your first show
+
+- **On air sound is off on your board.** A board you already have keeps the
+  sound it had until you turn it on: Preferences, On air sound, Process the on
+  air sound. Drop Deck says so once, the first time it starts. File, New, the
+  demo pack and a first start have it on.
+- **Put the microphone on the air has moved.** It is now Send my microphone to
+  streams, recordings and other programs, on the Microphone page, and your
+  setting is kept.
+- **You may need to type a Restream or custom stream key once.** Each key is
+  now tied to the server it was saved for. YouTube and Facebook keys carry on.
+  A key for any other server carries on if the board that opens first after
+  updating names its server, and the first Command+B shows where it will go
+  and asks once. If not, type it again on the Video streaming page.
+- **Delete takes two presses on the track on air.** The first says the track
+  is on air, and a second Delete within ten seconds removes it and stops the
+  music. Any other track still goes at once.
+- **Some global hotkeys stop firing.** A global hotkey can no longer be a key
+  every Mac program needs, such as Command+C, Command+Tab, Shift or Option with
+  a letter, or anything with Control and Option, which is VoiceOver's. A pad
+  that has one keeps it, but it is not used, and Drop Deck says which and why,
+  one sentence for each reason.
+
+### What is safer
+
+- **A board file can no longer send your stream key anywhere it likes.**
+  YouTube and Facebook always go to their own secure address, whatever the
+  board says, and every other key goes only to the server it was saved for. A
+  board pointing somewhere else is stopped before it goes live, with a
+  sentence saying why, and the go live summary names the server whenever it is
+  not the platform's own.
+- **Who is listening no longer sends your Icecast password.** It used to send
+  the source password to whatever address a board named for listener
+  figures. It now asks only a web address, sends no password at all, and will
+  not follow a redirect anywhere that is not a web address.
+- **Going live to YouTube, Facebook or any rtmps server stops dead if the
+  server's certificate does not check out**, saying "the server's certificate
+  could not be checked, so nothing was sent and your stream key never left
+  this machine". It used to be retried all night. Check my stream key says
+  the same.
+- **A video server that takes the connection and never answers** is given up
+  after ten seconds with "did not answer", and coming off air while it is
+  connecting stops it at once.
+- **Exporting a board leaves out your passwords, any stream key and your own
+  folders**, and says so. Your picture goes with the board.
+- **A board you were sent cannot make your Mac record to a network folder you
+  did not choose here.** It records to your usual folder instead and says so
+  once. Folders you chose in Preferences, network ones included, keep working.
+- **A source with no input chosen stays off** rather than opening your
+  microphone, and says so. A board from Windows with a captured program on it
+  no longer opens the Mac's built in microphone on air.
+- **The send refuses to hear itself**: sending into a virtual cable while your
+  microphone or a source listens to the other end of the same cable is
+  refused, with the input to change. A real sound card's own microphone is
+  never refused.
+- **macOS not keeping your AI provider key is said**, instead of the key
+  quietly going nowhere.
+
+### What is new
+
+- **On air sound**, a page of its own in Preferences. What goes to your
+  stream, your recordings and the send is evened out, so a loud song and a
+  quiet one arrive closer together, and kept under the ceiling in Never louder
+  than, measured between the samples as well. Even out the music can be Off,
+  Gentle or Firm. It never changes what you hear yourself, and it holds still
+  while the music is ducked under your microphone or a drop.
+- **Quick compare, Option+Shift+P**, bypasses the on air sound for a moment and
+  puts it back, with a twentieth of a second fade. It is never saved, and
+  while it is bypassed the go live window, Command+Shift+B and the status line
+  warn you. A bank 4 pad that already had the key keeps it.
+- **Match the loudness of songs and sounds**, for you and on air. Each file is
+  measured once, in the background, and measured again if it changes. A level
+  you set on a pad yourself always wins, 0 dB included.
+- **Duck further while I am talking**: the music goes a little further down
+  while you are actually speaking. Off unless you turn it on.
+- **Which channel the voice is on** has Both, the side with a voice on it, for
+  one microphone on a two input interface: full level, without the other
+  input's hiss, and both sides back within a twentieth of a second when a
+  second person talks. Your board keeps Both, always mixed, which is what
+  Both, mixed together always did.
+- **How a song is named** has a third choice, Artist - Title - Album, and the
+  album is read from the file's tags.
+- **Add songs to the end has a key, Option+Shift+A**, and the cue sheet is on
+  the Playlist menu as Cue sheet, what is coming up.
+- **Command+S on a board that has never had a name asks where to keep it**,
+  and Save board as starts in the folder you last saved a board in.
+
+### What is fixed
+
+- **Opening a board brings all of it with it**: its sound cards, the card you
+  listen on, its sources, global hotkeys and the rest. A send or a recording
+  carries on, the microphone stays as it was, mute and solo are kept, and
+  while you are on air opening another board is refused with "Come off air
+  first". The Loaded line says what it found, in one sentence, never a box.
+- **File, New, the demo pack and an import keep your studio**: your sound
+  cards, your microphone, the send and your sources.
+- **A bank sent to its own sound card stays on its own.** With no card chosen
+  under What I listen on, it was also being mixed into the main card, so a
+  desk could not ride it.
+- **A sound card that is missing or will not open is said** at startup and
+  when a board opens, and a missing card goes to your main output rather than
+  quietly to whatever the Mac's default is.
+- **Your microphone and sources follow a change of sound card at once**, keep
+  their pitch on a card you listen on at another rate, and no longer drift or
+  tick over a long show when two cards run at slightly different speeds.
+  Hearing the send with Command+Shift+H no longer has gaps.
+- **Stop everything no longer clicks** with fading off.
+- **The sound comes first.** When the Mac is too busy for every picture,
+  Drop Deck now sends fewer pictures for a moment rather than lose any sound,
+  and a stream that falls behind loses one clean moment rather than being
+  chopped up. It says whether the computer or the connection is the cause,
+  says once if pictures are giving way, and says losing audio again if it
+  happens again later in the show.
+- **Command+Shift+C did nothing**: the cue sheet had a key and no menu item, so
+  nothing ever sent it. It does now.
+- **Removing, moving or inserting a track above the one on air** no longer
+  leaves the running order pointing at the wrong song.
+- **Delete, Option+Return and Command+I work in the running order.** Delete
+  removes the track and Option+Return or Command+I opens its crossfade, where
+  they used to answer "Move to a sound button first".
+- **Stations loaded inside Preferences**: Cancel puts back everything the
+  station changed, the Video streaming page follows the station, and choosing
+  one while on air is refused.
+- **The board file is never reloaded underneath an open Preferences window.**
+- **A board that cannot be saved mid show is said once**, with the reason.
+- **Changing the picture in Preferences while live or recording** says what
+  happened, and that a new size or quality starts next time. Look through the
+  camera now is on the Video streaming page.
+
+### What it says, and where things are
+
+- **Mic on and Mic off.** The microphone is named only when it is news, and if
+  it is open but not going out, Command+M says so first and why: "Mic on, but
+  nobody else hears it: Send my microphone is off", or "a source is soloed".
+  The go live window says the same, and Put it right goes to the right place.
+- **The status line starts with what matters**: the microphone, whether you
+  are on air, recording or sending, each with its key, then the levels.
+- **On air the first time, Back on air after a reconnect.**
+- **What I listen on** is the new name for Hear yourself through, with Hear my
+  own voice there (headphones only) under it. **Say what is going out before
+  going live** is the new name of the box that asks.
+- On the On air menu: **Microphone**, ticked while it is on, and **Go off air
+  from video** or **Go off air from radio** while you are live.
+- Swapping between the soundboard and the playlist says only where you are.
+  Search sounds says how many match once you stop typing. F7 and F8 say "what
+  you hear only" while you record or send, not only while you stream.
+- **The first start of this version says what moved**, once, after the
+  startup line.
+
+**Checked against the Windows code itself**: fifteen cross checks run the real
+Windows modules and the Mac's port over the same inputs and compare every
+line, including thirteen thousand lines of the on air sound and loudness
+arithmetic, and all fifteen are identical. The self test is 1,727 checks.
+
 ## 4.0.1 for Windows, 30 November 2026
 
 ### A game on screen no longer makes your stream crackle

@@ -49,7 +49,19 @@ final class Slot {
     var globalHotkey: String?
     var loop: Bool
     /// Per slot trim in decibels, so one loud sound can be tamed on its own.
-    var trimDB: Double = 0.0
+    /// Setting it is the user setting it, whichever way it came in, so no way
+    /// in can forget to say so. See `trimSet`.
+    var trimDB: Double = 0.0 { didSet { trimSet = true } }
+    /// The user set that trim, so it wins over loudness matching even at
+    /// nought. Windows' `trim_set`. See `Loudness.trimFor`.
+    var trimSet = false
+    /// How loud the file is and its loudest sample, measured once on the
+    /// background pass. See `LoudnessItem`.
+    var loudness: Double?
+    var peakDB: Double?
+    var loudnessFor: String?
+    var loudnessStamp: [Int64]?
+    var loudnessVerified = false
     /// Taken off the board. The slot keeps everything it had, including its
     /// sound and its hotkeys, and can be put back; it simply is not shown and
     /// its key does nothing. Removing one NEVER renumbers the others, because
@@ -257,6 +269,8 @@ final class Slot {
         name = nil
         duration = nil
         trimDB = 0.0
+        trimSet = false             // after the trim: emptied, not chosen
+        Loudness.forget(self)
         folderCount = nil
         folderFiles = []
         folderStamp = nil
@@ -278,6 +292,9 @@ final class Slot {
         d["mac_modifiers"] = macModifiers as Any? ?? NSNull()
         d["loop"] = loop
         d["trim_db"] = trimDB
+        d["trim_set"] = trimSet
+        for k in Loudness.savedKeys { d.removeValue(forKey: k) }
+        d.merge(Loudness.fields(self)) { _, new in new }
         d["folder_count"] = folderCount as Any? ?? NSNull()
         d["hidden"] = hidden
         d["toggle_stop"] = toggleStop
@@ -290,7 +307,9 @@ final class Slot {
         let known: Set<String> = ["filepath", "name", "duration", "custom_hotkey",
                                   "global_hotkey", "key_code", "modifiers",
                                   "mac_key_code", "mac_modifiers", "loop",
-                                  "trim_db", "folder_count", "hidden", "toggle_stop"]
+                                  "trim_db", "folder_count", "hidden", "toggle_stop",
+                                  "trim_set", "loudness", "peak_db",
+                                  "loudness_checked", "loudness_stamp"]
         s.unknown = data.filter { !known.contains($0.key) }
 
         s.filepath = data["filepath"] as? String
@@ -304,9 +323,11 @@ final class Slot {
         s.macModifiers = data["mac_modifiers"] as? UInt
         s.loop = data["loop"] as? Bool ?? (bankForIndex(index) == C.loopingBank)
         s.trimDB = data["trim_db"] as? Double ?? 0.0
+        s.trimSet = Loudness.trimWasSet(data)
         if let fc = data["folder_count"] as? Int { s.folderCount = max(0, fc) }
         s.hidden = data["hidden"] as? Bool ?? false
         s.toggleStop = data["toggle_stop"] as? Bool ?? false
+        Loudness.take(s, from: data)
         return s
     }
 }

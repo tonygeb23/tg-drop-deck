@@ -15,4 +15,18 @@ for key in ["", "   ", "a", "abcd", "abcde", "  padded-key  ",
     out.append("redact|\(repr(key))|\(Secrets.redact(key))")
 }
 out.append("redact|None|\(Secrets.redact(""))")
+let addresses = ["", "   ", "rtmps://a.rtmps.youtube.com/live2",
+                 "RTMPS://A.RTMPS.YouTube.com/live2/", "rtmp://h.example/App",
+                 "rtmps://b.rtmps.youtube.com:443/live2?backup=1#frag",
+                 "rtmp://h.example/app?", "Live.Example.com/App/", "rtmp:/x",
+                 "rtmp://", "http://H.example//", "x://y.z/a/b/"]
+for address in addresses {
+    out.append("host-key|\(repr(address))|\(Secrets.hostKey(address))")
+}
+for one in addresses {
+    for other in addresses {
+        out.append("same-host|\(repr(one))|\(repr(other))|"
+                 + (Secrets.sameHost(one, other) ? "True" : "False"))
+    }
+}
 print(out.joined(separator: "\n"))

@@ -24,6 +24,12 @@ enum OnAir {
         liveTo == C.liveToVideo ? "Command B" : "Option Shift B"
     }
 
+    /// The same key the way the status line writes it, in brackets after the
+    /// state: "Command+B" or "Option+Shift+B" (Windows' `_destination_key`).
+    static func keyWritten(_ liveTo: String) -> String {
+        liveTo == C.liveToVideo ? "Command+B" : "Option+Shift+B"
+    }
+
     /// "your video platform" or "your radio station", for a sentence.
     static func words(_ liveTo: String) -> String {
         liveTo == C.liveToVideo ? "your video platform" : "your radio station"
@@ -80,15 +86,15 @@ enum OnAir {
         return nil
     }
 
-    /// The two On air menu items. Each says "Come off air" only while ITS OWN
-    /// streamer is on, so the menu never offers to take you off air from a
+    /// The two On air menu items. Each says it goes off air only while ITS
+    /// OWN streamer is on, and from where, in Windows 4.0.1's words, so the menu never offers to take you off air from a
     /// place you are not. Read from the streamers rather than from Streaming
     /// location, because the streamers are the truth (N1: the menu used to
     /// read the radio streamer alone and said Go live all through a YouTube
     /// broadcast).
     static func menuTitles(videoOn: Bool, radioOn: Bool) -> (video: String, radio: String) {
-        (videoOn ? "Come off air" : "Go live on video",
-         radioOn ? "Come off air" : "Go live on radio")
+        (videoOn ? "Go off air from video" : "Go live on video",
+         radioOn ? "Go off air from radio" : "Go live on radio")
     }
 
     /// Changing where the show goes while it is going somewhere. Names the key
@@ -126,8 +132,18 @@ enum OnAir {
     /// Command Shift B while off air. The key named is the one that would
     /// really go there: "Command B would go to" a radio station was a sentence
     /// the key split made false.
-    static func offAirStatus(liveTo: String, summary: String) -> String {
-        "Off air. \(key(liveTo)) would go to \(summary)"
+    ///
+    /// Windows' two forms: "goes live to" when nothing stops it, and "would
+    /// go to, but" with the first stop when something does, its first letter
+    /// lowered. Both halves, because where it WOULD go is still the answer,
+    /// and a reason on its own leaves somebody guessing which destination is
+    /// complaining.
+    static func offAirStatus(liveTo: String, summary: String, firstStop: String? = nil) -> String {
+        guard let stop = firstStop, let first = stop.first else {
+            return "Off air. \(key(liveTo)) goes live to \(summary)"
+        }
+        return "Off air. \(key(liveTo)) would go to \(summary), but "
+             + first.lowercased() + stop.dropFirst()
     }
 
     /// Whether the show is on the air at all, for the feedback report (N2:

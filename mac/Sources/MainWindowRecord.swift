@@ -61,7 +61,7 @@ extension MainWindow {
         guard let path = videoRecorder.start(
             taps: group.taps, rate: group.sampleRate,
             width: board.videoWidth, height: board.videoHeight, fps: board.videoFPS,
-            folder: board.recordFolder, tap: tap) else {
+            folder: recordFolder(), tap: tap) else {
             // The hold was taken before the recorder, so it is handed back, or
             // the camera light stays on for a recording that never happened.
             pictureFeed.release(PictureFeed.forRecording)
@@ -73,6 +73,7 @@ extension MainWindow {
         recordTap = tap
         group.syncTaps()
         syncRecordPicture()
+        syncLiveActivity()
         noteCurrentTrack()
         var line = "The picture and the sound, to "
             + "\(((path as NSString).lastPathComponent as NSString).deletingPathExtension)."

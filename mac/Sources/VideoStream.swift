@@ -92,6 +92,18 @@ final class VideoStreamer {
     private let cameraHealth = HealthWatcher()
     private(set) var framer = Framer()
 
+    /// Pictures given way to the sound in this run (Windows 4.0.1,
+    /// `pictures_shed`). See StreamWatch.swift.
+    private(set) var picturesShed = 0
+    /// The stream thread's running totals: every turn, and the part of it
+    /// spent writing to the network. What tells "the connection" from "the
+    /// computer" when the stream falls behind.
+    private(set) var workSeconds = 0.0
+    private(set) var netSeconds = 0.0
+    /// The stamps of the last picture encoded and the last keyframe out.
+    private var lastSentMs: Int?
+    private var lastKeyMs: Int?
+
     private var settings = VideoStreamSettings()
     private var currentTitle = ""
     /// Samples read off the bus. The master clock.
@@ -125,7 +137,7 @@ final class VideoStreamer {
         self.settings = settings
         lock.lock(); feed = picture; lock.unlock()
         let rate = group.sampleRate
-        let bus = AirBus(sampleRate: rate)
+        let bus = AirBus(sampleRate: rate, cut: true)
         self.bus = bus
         self.group = group
         group.addAirBus(bus)
@@ -153,6 +165,11 @@ final class VideoStreamer {
         lock.unlock()
         samplesSent = 0
         videoFrames = 0
+        picturesShed = 0
+        workSeconds = 0
+        netSeconds = 0
+        lastSentMs = nil
+        lastKeyMs = nil
         startedAt = Date()
         applyState(.connecting, "", generation: run)
 
@@ -283,6 +300,8 @@ final class VideoStreamer {
             return
         }
         var interleaved = [Float](repeating: 0, count: chunk * 2)
+        // The on air sound, this stream's own. See OnAirSound.swift.
+        let onAir = ProgramChain(samplerate: rate, maxFrames: chunk)
 
         let video = VideoEncoder(width: settings.width, height: settings.height,
                                  fps: settings.fps, bitrate: settings.videoBitrate)
@@ -299,6 +318,8 @@ final class VideoStreamer {
         var live: RTMPClient?
         var lastAudio = ProcessInfo.processInfo.systemUptime
         var failed = false
+        // Behind, pictures giving way and losing audio, said as they happen.
+        var watch = BehindWatch()
 
         /// Hang up the connection in use, if any.
         func hangUp() {
@@ -341,7 +362,8 @@ final class VideoStreamer {
                 self.client = made
                 lock.unlock()
                 do {
-                    try made.connect()
+                    // Ten seconds, Windows' STREAM_TIMEOUT, then "did not answer".
+                    try made.connect(timeout: C.streamTimeout)
                     guard current(run) else { hangUp(); break }
                     live = made
                     backoff = 1.0
@@ -358,6 +380,8 @@ final class VideoStreamer {
                                generation: run)
                     lock.lock(); liveSince = Date(); lock.unlock()
                     lastAudio = ProcessInfo.processInfo.systemUptime
+                    // The drop count is told from here on this connection.
+                    watch.connected(dropped: bus.dropped)
                 } catch {
                     if survive(fault(for: error)) { continue }
                     break
@@ -403,9 +427,16 @@ final class VideoStreamer {
                 continue
             }
             lastAudio = ProcessInfo.processInfo.systemUptime
+            let began = lastAudio
+            for said in watch.watch(waiting: behindSeconds, now: began, work: workSeconds,
+                                    net: netSeconds, shed: picturesShed,
+                                    dropped: bus.dropped) {
+                say(said)
+            }
 
             interleaved.withUnsafeMutableBufferPointer { raw in
                 bus.read(frames: chunk, into: raw.baseAddress!)
+                onAir.process(raw.baseAddress!, frames: chunk)
                 pcm.frameLength = AVAudioFrameCount(chunk)
                 guard let channels = pcm.floatChannelData else { return }
                 for i in 0..<chunk {
@@ -415,22 +446,28 @@ final class VideoStreamer {
             }
             samplesSent += chunk
             let milliseconds = Int(Double(samplesSent) * 1000.0 / rate)
+            // What is still waiting AFTER this read. The pictures give way
+            // while it is more than a tenth of a second (Windows 4.0.1).
+            let waiting = Double(bus.available()) / rate
 
             var ok = true
             if let packet = aac.encode(pcm) {
                 for frame in VideoStreamer.adtsFrames(packet) {
                     let raw = FLV.stripADTS(frame)
                     do {
+                        let sending = ProcessInfo.processInfo.systemUptime
                         try link.send(audio: FLV.audio(raw, sequence: false),
                                         timestamp: milliseconds)
+                        netSeconds += ProcessInfo.processInfo.systemUptime - sending
                         lock.lock(); mediaBytes += raw.count; lock.unlock()
                     } catch { ok = false; break }
                 }
             }
 
             if ok { ok = pumpVideo(client: link, video: video,
-                                   milliseconds: milliseconds,
+                                   milliseconds: milliseconds, waiting: waiting,
                                    sequenceSent: &sequenceSent) }
+            workSeconds += ProcessInfo.processInfo.systemUptime - began
             if !ok {
                 // A drop, not a refusal: straight back round to reconnect.
                 hangUp()
@@ -447,6 +484,14 @@ final class VideoStreamer {
     /// platform rather than its address.
     private func fault(for error: Error) -> StreamFault {
         guard let rtmp = error as? RTMPError else { return .dropped("\(error)") }
+        if case .timedOut = rtmp {
+            // Windows' "<host> did not answer", with the platform's name
+            // where it has one of its own.
+            let who = C.rtmpFixedAddress.contains(settings.server)
+                ? StreamServers.serverLabel(settings.server)
+                : StreamServers.hostLabel(settings.host)
+            return .dropped("\(who.isEmpty ? "the server" : who) did not answer")
+        }
         if case .keyRefused = rtmp {
             // Windows' sentence for the same refusal, with the platform's
             // name where Windows puts the host, because a host name is a run
@@ -460,7 +505,8 @@ final class VideoStreamer {
 
     /// How many frames should exist by now, capped.
     private func pumpVideo(client: RTMPClient, video: VideoEncoder,
-                           milliseconds: Int, sequenceSent: inout Bool) -> Bool {
+                           milliseconds: Int, waiting: Double,
+                           sequenceSent: inout Bool) -> Bool {
         lock.lock(); let picture = feed; let tap = frameTap; lock.unlock()
         guard let picture else { return true }
 
@@ -470,7 +516,19 @@ final class VideoStreamer {
         // See the note at the top: a burst is what choppy looks like.
         behind = min(behind, C.rtmpCatchupFrames)
 
-        for _ in 0..<behind {
+        // THE SOUND COMES FIRST (Windows 4.0.1). While show is waiting these
+        // pictures are skipped, the counter moves so the timeline stays
+        // right, and the sound catches up. The frame rate falls to what the
+        // machine can afford and comes back by itself.
+        let nowMs = Double(videoFrames) * 1000 / Double(max(1, settings.fps))
+        let giveWay = Shedding.stream(waiting: waiting, nowMs: nowMs,
+                                      lastSentMs: lastSentMs, lastKeyMs: lastKeyMs)
+        if giveWay {
+            picturesShed += behind
+            videoFrames += behind
+        }
+
+        for _ in 0..<(giveWay ? 0 : behind) {
             guard let frame = picture.frame(width: settings.width,
                                             height: settings.height) else {
                 videoFrames += 1
@@ -491,14 +549,20 @@ final class VideoStreamer {
             // all the same picture.
             if let camera = picture.latest() {
                 cameraHealth.look(buffer: camera, moving: true)
-                if framer.due() { framer.look(camera) }
+                // Off this thread: face detection is not something the sound
+                // waits for (Windows 4.0.1).
+                if framer.due() { framer.lookAside(camera) }
             }
             let at = videoFrames * 1000 / settings.fps
             video.encode(shown, milliseconds: at)
+            lastSentMs = at
             videoFrames += 1
         }
 
         for out in video.drain() {
+            if out.keyframe { lastKeyMs = out.timestamp }
+            let sending = ProcessInfo.processInfo.systemUptime
+            defer { netSeconds += ProcessInfo.processInfo.systemUptime - sending }
             do {
                 if !sequenceSent, let config = video.config {
                     try client.send(video: FLV.video(config.record(), keyframe: true,

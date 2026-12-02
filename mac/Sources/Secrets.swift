@@ -87,29 +87,189 @@ enum Secrets {
     }
 
     /// Keep a key. True when it really went into the keychain.
+    ///
+    /// `host` is the server the key is for, and it is written beside the key
+    /// (Windows 4.0.0, `secrets.store`). A board file is plain JSON that
+    /// people send each other, and a key is found by its platform, so a board
+    /// naming YouTube and somebody's own server could otherwise send the
+    /// user's YouTube key wherever the board pointed. `keyFor` hands a key
+    /// only to the server it was kept for. `confirmed` false writes the tie as
+    /// waiting for a person to confirm it (`unconfirmed`).
+    ///
+    /// The tie goes in `kSecAttrGeneric`, which is where Windows' credential
+    /// user name has its counterpart, and the server is also in the comment,
+    /// because Keychain Access shows the comment and never the generic
+    /// attribute, and seeing where a key goes without taking this app's word
+    /// for it is the whole reason the keychain is used.
     @discardableResult
     static func store(station: String, key: String,
-                      prefix: String = targetPrefix) -> Bool {
+                      prefix: String = targetPrefix,
+                      host: String = "", confirmed: Bool = true) -> Bool {
         if offline { return false }
         if key.isEmpty { return forget(station: station, prefix: prefix) }
         let account = target(for: station, prefix: prefix)
         let data = Data(key.utf8)
+        let tie = Secrets.tie(host: host, confirmed: confirmed)
+        let comment = Secrets.comment(prefix: prefix, host: host, confirmed: confirmed)
         // Update first, because adding over an existing item fails rather than
-        // replacing it, and a user changing a key is the commonest case.
+        // replacing it, and a user changing a key is the commonest case. The
+        // tie is rewritten with the key, or a key typed again for a new server
+        // would still be held for the old one.
         let updated = SecItemUpdate(
             base(account: account) as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary)
+            [kSecValueData as String: data,
+             kSecAttrGeneric as String: Data(tie.utf8),
+             kSecAttrComment as String: comment] as CFDictionary)
         if updated == errSecSuccess { return true }
         var item = base(account: account)
         item[kSecValueData as String] = data
         item[kSecAttrLabel as String] = account
-        item[kSecAttrComment as String] = "A live stream key. Safe to delete."
+        item[kSecAttrComment as String] = comment
+        item[kSecAttrGeneric as String] = Data(tie.utf8)
         // Kept for this user on this machine, and NOT synchronised to their
         // other devices or to iCloud. A broadcast key following somebody onto
         // a shared machine is not a kindness, which is the same reason the
         // Windows copy asks for local persistence rather than roaming.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    // ------------------------------------------------------- the server tie ---
+
+    /// The tie written for a key with no server: every key kept before keys
+    /// were tied carries no generic attribute at all, which reads the same.
+    static let untiedMark = "stream"
+    /// In front of the server a key belongs to: "for rtmps://a.rtmps...".
+    static let tiedMark = "for "
+    /// In front of the server for a key tied by the first start of this
+    /// version from a board that may not be the user's own. Used only once a
+    /// person has pressed Go live on a summary naming that server, which
+    /// writes it again as `tiedMark`.
+    static let pendingMark = "confirm for "
+
+    /// Why `keyFor` held a key back. Windows' `FOR_ANOTHER_HOST` and
+    /// `NOT_TIED`, with the same strings.
+    enum KeyHeld: String {
+        case forAnotherHost = "another host"
+        case notTied = "not tied"
+    }
+
+    /// What goes in the tie for this host.
+    static func tie(host: String, confirmed: Bool) -> String {
+        let key = hostKey(host)
+        if key.isEmpty { return untiedMark }
+        return (confirmed ? tiedMark : pendingMark) + key
+    }
+
+    /// What Keychain Access shows beside the item, so nobody has to guess
+    /// what it is or where it goes.
+    static func comment(prefix: String, host: String, confirmed: Bool) -> String {
+        if prefix == visionPrefix {
+            return "A shot check key for an AI service. Safe to delete."
+        }
+        let key = hostKey(host)
+        if key.isEmpty { return "A live stream key. Safe to delete." }
+        return confirmed ? "A live stream key for \(key). Safe to delete."
+                         : "A live stream key, waiting to be confirmed for \(key). "
+                           + "Safe to delete."
+    }
+
+    /// An address in one spelling, for comparing two of them.
+    ///
+    /// Windows' `host_key`, rule for rule, with Python's `urlsplit` deciding
+    /// what the scheme and the host are: case is dropped from the scheme and
+    /// the host name only, the fragment goes, and a trailing slash goes,
+    /// because those are the differences somebody retyping an address makes
+    /// without meaning a different server.
+    static func hostKey(_ address: String) -> String {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
+        let scheme = urlScheme(text)
+        guard !scheme.isEmpty else { return text.lowercased() }
+        var rest = Substring(text).dropFirst(scheme.count + 1)
+        guard rest.hasPrefix("//") else { return text.lowercased() }
+        rest = rest.dropFirst(2)
+        let end = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        let netloc = rest[rest.startIndex..<end]
+        guard !netloc.isEmpty else { return text.lowercased() }
+        var tail = rest[end...]
+        if let hash = tail.firstIndex(of: "#") { tail = tail[tail.startIndex..<hash] }
+        var path = tail
+        var query = Substring("")
+        if let mark = tail.firstIndex(of: "?") {
+            path = tail[tail.startIndex..<mark]
+            query = tail[tail.index(after: mark)...]
+        }
+        var out = scheme + "://" + netloc.lowercased() + path
+        if !query.isEmpty { out += "?" + query }
+        return out
+    }
+
+    /// The scheme Python's `urlsplit` would find, lower case, or "". The same
+    /// rule as `Board.pythonScheme`, kept here so this file stands alone for
+    /// `mac/tools/cross_check.py`.
+    static func urlScheme(_ text: String) -> String {
+        guard let colon = text.firstIndex(of: ":"), colon != text.startIndex else { return "" }
+        let head = text[text.startIndex..<colon]
+        guard let first = head.first, first.isASCII, first.isLetter else { return "" }
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-.")
+        guard head.allSatisfy({ allowed.contains($0) }) else { return "" }
+        return head.lowercased()
+    }
+
+    /// Do two addresses name the same server. Two empty ones do not.
+    static func sameHost(_ one: String, _ other: String) -> Bool {
+        let key = hostKey(one)
+        return !key.isEmpty && key == hostKey(other)
+    }
+
+    /// The tie as the keychain holds it, or nil when there is no such item.
+    private static func readTie(station: String, prefix: String) -> String? {
+        if offline { return nil }
+        var query = base(account: target(for: station, prefix: prefix))
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let found = result as? [String: Any] else { return nil }
+        guard let data = found[kSecAttrGeneric as String] as? Data else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The server a kept key belongs to, or "" when nobody wrote one down.
+    static func tiedTo(station: String, prefix: String = targetPrefix) -> String {
+        let tie = readTie(station: station, prefix: prefix) ?? ""
+        for mark in [tiedMark, pendingMark] where tie.hasPrefix(mark) {
+            return String(tie.dropFirst(mark.count))
+        }
+        return ""
+    }
+
+    /// Is the kept key's server waiting for a person to confirm it.
+    static func unconfirmed(station: String, prefix: String = targetPrefix) -> Bool {
+        (readTie(station: station, prefix: prefix) ?? "").hasPrefix(pendingMark)
+    }
+
+    /// The kept key for a station, if it may go to `host`.
+    ///
+    /// The key to use, or "" when there is none or it was held back; why it
+    /// was held back, or nil; and the server it is tied to, "" when it is not.
+    ///
+    /// **A key goes only to the server it was kept for.** One kept before keys
+    /// were tied goes only to an address in `trusted`, which is the platforms'
+    /// own secure ingests, and the caller ties it there the first time it is
+    /// used. Anywhere else it is held back until the user types it again for
+    /// that server, because the board file asking is not the user asking.
+    static func keyFor(station: String, host: String, prefix: String = targetPrefix,
+                       trusted: [String] = []) -> (key: String, held: KeyHeld?, tied: String) {
+        let key = fetch(station: station, prefix: prefix)
+        if key.isEmpty { return ("", nil, "") }
+        let tied = tiedTo(station: station, prefix: prefix)
+        if !tied.isEmpty {
+            return sameHost(tied, host) ? (key, nil, tied) : ("", .forAnotherHost, tied)
+        }
+        if trusted.contains(where: { sameHost(host, $0) }) { return (key, nil, "") }
+        return ("", .notTied, "")
     }
 
     /// Where a VIDEO stream key is filed.
@@ -166,7 +326,13 @@ enum Secrets {
         guard !stationName.isEmpty, stationName != station else { return "" }
         let carried = fetch(station: stationName)
         guard !carried.isEmpty else { return "" }
-        if store(station: station, key: carried) { forget(station: stationName) }
+        // Still tied to the server it was kept for, which moving it under a
+        // new name does not change (Windows' `_carry_stream_key`), and still
+        // waiting for a person when it was: a move is nobody saying yes.
+        if store(station: station, key: carried, host: tiedTo(station: stationName),
+                 confirmed: !unconfirmed(station: stationName)) {
+            forget(station: stationName)
+        }
         return carried
     }
 

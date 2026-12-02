@@ -126,6 +126,11 @@ final class GlobalHotkeys {
     /// Combinations another program already owns, so the user can be told
     /// which ones rather than that "some" failed.
     private(set) var refused: [String] = []
+    /// One combination on two pads of this board: the first keeps it and the
+    /// other is not offered to macOS at all, which would refuse it and have
+    /// the app blame another program for the board's own doing (Windows
+    /// 4.0.0). Slot indices, first holder then the one left out.
+    private(set) var shared: [(label: String, first: Int, other: Int)] = []
 
     private var registered: [EventHotKeyRef] = []
     private var slotsByID: [UInt32: Int] = [:]
@@ -170,9 +175,21 @@ final class GlobalHotkeys {
     func register(_ board: Board) -> [String] {
         unregisterAll()
         refused = []
+        shared = []
+        var holders: [String: Int] = [:]
         for slot in board.slots {
             guard let text = slot.globalHotkey, !text.isEmpty,
                   let combination = HotkeyCombination.parse(text) else { continue }
+            // One that would take a key every program needs stays on its
+            // pad, in the file, and is never offered to macOS. The window
+            // says which (`unsafeHotkeyNotes`).
+            guard GlobalRefusal.whyNot(combination).isEmpty else { continue }
+            let held = "\(combination.keyCode)|\(combination.modifiers)"
+            if let first = holders[held] {
+                shared.append((combination.label, first, slot.index))
+                continue
+            }
+            holders[held] = slot.index
             let id = EventHotKeyID(signature: GlobalHotkeys.signature, id: nextID)
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(combination.keyCode, combination.modifiers,
@@ -259,5 +276,192 @@ enum HotkeyClash {
                 + "hotkeys off")
         }
         return out
+    }
+}
+
+/// Global hotkeys that would take a key every program needs (Windows 4.0.1,
+/// `globalhotkeys.why_not`).
+///
+/// A global hotkey is taken from EVERY program while global hotkeys are on,
+/// so one on Command C stops copy working anywhere on the machine. These are
+/// never registered: refused when assigned, and said at startup, on the
+/// Loaded line and by Command G. The list is the Mac's own, and each entry is
+/// a key macOS or nearly every Mac program really uses, the way Windows lists
+/// its own. Control and a digit is NOT here: Mission Control's Switch to
+/// Desktop is only there for desktops that exist, and the digit map already
+/// accepts it as the Windows alias.
+enum GlobalRefusal {
+
+    /// Command plus each of these does this in nearly every Mac program.
+    static let commandKeysEverybodyNeeds: [UInt32: String] = [
+        UInt32(kVK_ANSI_A): "select all", UInt32(kVK_ANSI_C): "copy",
+        UInt32(kVK_ANSI_V): "paste", UInt32(kVK_ANSI_X): "cut",
+        UInt32(kVK_ANSI_Z): "undo", UInt32(kVK_ANSI_S): "save",
+        UInt32(kVK_ANSI_F): "find", UInt32(kVK_ANSI_N): "new",
+        UInt32(kVK_ANSI_O): "open", UInt32(kVK_ANSI_P): "print",
+        UInt32(kVK_ANSI_W): "close", UInt32(kVK_ANSI_Q): "quit",
+        UInt32(kVK_ANSI_H): "hide", UInt32(kVK_ANSI_M): "minimise",
+        UInt32(kVK_ANSI_T): "new tab",
+    ]
+
+    /// Keys that move, select and edit in every program. With any ONE
+    /// modifier they are Shift Tab, Option Left, Command Up and the rest.
+    static let editingKeys: [UInt32: String] = [
+        UInt32(kVK_Tab): "moves between controls in every program",
+        UInt32(kVK_Delete): "edits text in nearly every program",
+        UInt32(kVK_ForwardDelete): "edits text in nearly every program",
+        UInt32(kVK_LeftArrow): "moves or selects in nearly every program",
+        UInt32(kVK_RightArrow): "moves or selects in nearly every program",
+        UInt32(kVK_UpArrow): "moves or selects in nearly every program",
+        UInt32(kVK_DownArrow): "moves or selects in nearly every program",
+        UInt32(kVK_Home): "moves or selects in nearly every program",
+        UInt32(kVK_End): "moves or selects in nearly every program",
+        UInt32(kVK_PageUp): "moves or selects in nearly every program",
+        UInt32(kVK_PageDown): "moves or selects in nearly every program",
+    ]
+
+    /// macOS's own, whatever program is in front: each a default system
+    /// shortcut on a Mac as it comes.
+    static let systemKeys: [(UInt32, UInt32, String)] = {
+        let cmd = UInt32(cmdKey), shift = UInt32(shiftKey)
+        let option = UInt32(optionKey), control = UInt32(controlKey)
+        return [
+            (cmd, UInt32(kVK_Tab), "switches between programs"),
+            (cmd, UInt32(kVK_Space), "opens Spotlight"),
+            (control, UInt32(kVK_Space), "switches the input source"),
+            (option | cmd, UInt32(kVK_Space), "opens a Finder search window"),
+            (cmd | shift, UInt32(kVK_ANSI_3), "takes a screenshot"),
+            (cmd | shift, UInt32(kVK_ANSI_4), "takes a screenshot"),
+            (cmd | shift, UInt32(kVK_ANSI_5), "takes a screenshot"),
+            (cmd, UInt32(kVK_F5), "turns VoiceOver on and off"),
+            (control | cmd, UInt32(kVK_ANSI_Q), "locks the screen"),
+            (option | cmd, UInt32(kVK_Escape), "opens Force Quit"),
+            (option | cmd, UInt32(kVK_ANSI_D), "shows or hides the Dock"),
+            (control, UInt32(kVK_UpArrow), "opens Mission Control"),
+            (control, UInt32(kVK_DownArrow), "shows the program's windows"),
+            (control, UInt32(kVK_LeftArrow), "moves between desktops"),
+            (control, UInt32(kVK_RightArrow), "moves between desktops"),
+            (cmd | shift, UInt32(kVK_ANSI_Z), "is redo in nearly every program"),
+        ]
+    }()
+
+    /// What Shift plus a character says.
+    static let types = "types a character in every program"
+    /// What Option, or Option and Shift, plus a character says. The Mac's
+    /// version of the Windows AltGr rule: Option is how å, © and the euro
+    /// sign are typed.
+    static let optionTypes = "types a character such as å or © in every program"
+    /// Control and Option together.
+    static let voiceOver = "is VoiceOver's own key, so VoiceOver takes it first"
+
+    /// A letter, a digit or Space: something that types.
+    private static func typesCharacter(_ code: UInt32) -> Bool {
+        if code == UInt32(kVK_Space) { return true }
+        return HotkeyCombination.name(for: code).count == 1
+    }
+
+    /// Why this may not be a GLOBAL hotkey, as a clause after "it", or "".
+    static func whyNot(_ c: HotkeyCombination) -> String {
+        let mods = c.modifiers
+        guard mods != 0 else { return "" }
+        let cmd = UInt32(cmdKey), shift = UInt32(shiftKey)
+        let option = UInt32(optionKey), control = UInt32(controlKey)
+        if let hit = systemKeys.first(where: { $0.0 == mods && $0.1 == c.keyCode }) {
+            return hit.2
+        }
+        if mods & control != 0 && mods & option != 0 { return voiceOver }
+        let single = mods.nonzeroBitCount == 1
+        if single, let words = editingKeys[c.keyCode] { return words }
+        if mods == cmd, let what = commandKeysEverybodyNeeds[c.keyCode] {
+            return "is \(what) in nearly every program"
+        }
+        if mods == shift && typesCharacter(c.keyCode) { return types }
+        if (mods == option || mods == option | shift) && typesCharacter(c.keyCode) { return optionTypes }
+        return ""
+    }
+
+    /// The whole sentence the hotkey window says, or nil when it may be one.
+    static func refusal(_ c: HotkeyCombination) -> String? {
+        let why = whyNot(c)
+        guard !why.isEmpty else { return nil }
+        return "\(c.spoken) cannot be a global hotkey, because it \(why). "
+             + "A function key with Command and Shift is the safest choice."
+    }
+
+    /// One sentence per reason, the keys and pads run together (Windows'
+    /// `_unsafe_hotkey_notes`). `hotkeys` is each pad's combination with its
+    /// pad, in board order.
+    static func notes(_ hotkeys: [(HotkeyCombination, Slot)]) -> [String] {
+        var order: [String] = []
+        var byReason: [String: [(HotkeyCombination, Slot)]] = [:]
+        for (combination, slot) in hotkeys {
+            let why = whyNot(combination)
+            guard !why.isEmpty else { continue }
+            if byReason[why] == nil { order.append(why) }
+            byReason[why, default: []].append((combination, slot))
+        }
+        return order.map { why in
+            let list = byReason[why] ?? []
+            let keys = keysWords(list.map { $0.0.spoken })
+            let pads = padsWords(list.map { ($0.1.bankShort, $0.1.number) })
+            if list.count > 1 {
+                return "\(keys), on \(pads), are not used: each \(why). "
+                     + "Sounds, Assign a global hotkey changes it"
+            }
+            return "\(keys) on \(pads) is not used: it \(why). "
+                 + "Sounds, Assign a global hotkey changes it"
+        }
+    }
+
+    /// "1", "1 and 2", "1, 2 and 3".
+    static func andList(_ words: [String]) -> String {
+        if words.count < 3 { return words.joined(separator: " and ") }
+        return words.dropLast().joined(separator: ", ") + " and " + words.last!
+    }
+
+    /// "Control Option 1, 2 and 3": the modifiers said once when every key
+    /// shares them, otherwise each key whole.
+    static func keysWords(_ keys: [String]) -> String {
+        func head(_ k: String) -> String? {
+            guard let space = k.lastIndex(of: " ") else { return nil }
+            return k[..<space].lowercased()
+        }
+        let heads = Set(keys.map { head($0) ?? "\u{0}" })
+        if keys.count > 1, heads.count == 1, let first = keys.first, head(first) != nil {
+            let tails = keys.dropFirst().map { String($0[$0.index(after: $0.lastIndex(of: " ")!)...]) }
+            return andList([first] + tails)
+        }
+        return andList(keys)
+    }
+
+    /// "SFX 1 to 3", "SFX 1 and 5, and Misc 2": pads by bank, in order, a
+    /// run of three or more said from one to the other.
+    static func padsWords(_ pads: [(String, Int)]) -> String {
+        var banks: [(String, [Int])] = []
+        for (bank, number) in pads {
+            if let last = banks.last, last.0 == bank {
+                banks[banks.count - 1].1.append(number)
+            } else {
+                banks.append((bank, [number]))
+            }
+        }
+        var parts: [String] = []
+        for (name, numbers) in banks {
+            var runs: [(Int, Int)] = []
+            for n in numbers {
+                if let last = runs.last, n == last.1 + 1 { runs[runs.count - 1].1 = n }
+                else { runs.append((n, n)) }
+            }
+            var said: [String] = []
+            for (first, last) in runs {
+                if last - first >= 2 { said.append("\(first) to \(last)") }
+                else { said += (first...last).map(String.init) }
+            }
+            parts.append("\(name) \(andList(said))")
+        }
+        if parts.count > 1 && parts.contains(where: { $0.contains(" and ") }) {
+            return parts.dropLast().joined(separator: ", ") + ", and " + parts.last!
+        }
+        return andList(parts)
     }
 }

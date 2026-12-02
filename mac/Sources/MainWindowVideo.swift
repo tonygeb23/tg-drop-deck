@@ -91,7 +91,9 @@ extension MainWindow {
     func videoStreamSettings() -> VideoStreamSettings {
         var s = VideoStreamSettings()
         s.server = board.videoServer
-        s.host = board.videoHost
+        // The platform's own ingest for YouTube and Facebook, whatever the
+        // board says (Windows 4.0.0, `preflight.video_address`).
+        s.host = board.videoAddress()
         // The keychain's key, or the board file's when the keychain would not
         // keep it: the same two things in the same order as the Preferences
         // box, so the box always shows the key that is really in force.
@@ -111,7 +113,7 @@ extension MainWindow {
         var s = PreflightSettings()
         let video = board.liveTo == C.liveToVideo
         s.server = video ? board.videoServer : board.stream.server
-        s.host = video ? board.videoHost : board.stream.host
+        s.host = video ? board.videoAddress() : board.stream.host
         s.mount = video ? "" : board.stream.mount
         // The radio station's name, which the card says either way, and the
         // video channel's name, which is the only name said about a video
@@ -119,6 +121,13 @@ extension MainWindow {
         s.name = board.stream.name
         s.videoName = video ? board.videoName : ""
         s.password = video ? videoStreamSettings().key : board.stream.password
+        if video {
+            // Why a kept key is not in the password, for the summary to say.
+            let kept = board.videoKeyState()
+            s.keyHeld = kept.held
+            s.keyTiedTo = kept.tiedTo
+            s.keyUnconfirmed = kept.unconfirmed
+        }
         s.format = board.stream.format
         s.bitrate = board.stream.bitrate
         s.picture = board.picture
@@ -138,6 +147,7 @@ extension MainWindow {
         b.videoServer = board.videoServer
         b.streamMic = board.stream.sendMic
         b.streamTitles = board.stream.sendTitles
+        b.hasRadio = !board.stream.host.isEmpty
         b.textPlaces = board.textPlaces
         return b
     }
@@ -149,6 +159,7 @@ extension MainWindow {
             audioRunning: group.isRunning, micOpen: mic.isOpen,
             screenReady: Screens.available(),
             screenReason: Screens.whyUnavailable(),
+            micKeptOff: micOffAirReason,
             text: Preflighter.TextFitting(
                 placeLabel: { Overlays.placeLabel($0) },
                 fits: { Overlays.fits($0, key: $1, width: $2, height: $3) }))
@@ -164,7 +175,7 @@ extension MainWindow {
             PreflightNote(.warn, "A source is not on the air. \($0)")
         } + sourceGroup.waitingForAProgram.map {
             PreflightNote(.warn, "A source will be silent. \($0)")
-        }
+        } + onAirPreflightNotes()
         guard !notes.isEmpty else { return report }
         return Preflight(target: report.target, lines: report.lines,
                          notes: report.notes + notes)

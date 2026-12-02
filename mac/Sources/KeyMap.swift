@@ -120,6 +120,8 @@ enum Command: String, CaseIterable {
     case record, recordVideo, recordFolder, sources, sourceControl, muteSources, soloMic
     // Pausing both recordings, 3.10.0. Siena, October 2026.
     case pauseRecording
+    // The quick compare of the on air sound, Windows 4.0.0.
+    case onAirCompare
     // Giving another program on this machine the show, 3.7.1.
     case sendSetup, sendMonitor, sendStatus, routing, virtualDevice
     // What is coming up next, 3.7.1.
@@ -327,6 +329,11 @@ enum KeyMap {
         .playlistDropFile:    [Binding("d", [.command, .shift])],
         .playlistPlayFromHere:[Binding("\r", [.command, .shift])],
         .playlistGotoPlaying: [Binding("l", [.command, .shift])],
+        // Windows' Alt+Shift+A (feedback 51), with Alt called Option. Free in
+        // this map, on no Edit or app menu, no macOS shortcut and not one of
+        // VoiceOver's, which are Control Option. A bank 4 pad that already
+        // holds it keeps it: see `MainWindow.keysPadsKeep`.
+        .playlistAdd:         [Binding("a", [.option, .shift])],
 
         // On air
         // Option Shift M is a second way in, Windows 3.8.3's Alt+Shift+M: a
@@ -351,6 +358,9 @@ enum KeyMap {
         // Windows pauses both recordings on Alt+Shift+R (3.9.0), and Option
         // is what Alt is called here. Neither VoiceOver nor macOS binds it.
         .pauseRecording: [Binding("r", [.option, .shift])],
+        // Windows' Alt+Shift+P, and Option is what Alt is called here. A bank
+        // four pad that already holds it keeps it; see MainWindowOnAir.swift.
+        .onAirCompare:  [Binding("p", [.option, .shift])],
         // Windows puts the send itself on Alt+Shift+O, alongside the other
         // Alt+Shift windows, and its three reports on Ctrl+Shift. The Mac
         // keeps that shape: Option+Shift opens something, Command+Shift asks

@@ -20,6 +20,13 @@ import CoreAudio
 /// only at its own voices would quietly stop ducking at all.
 final class DuckBus {
     private var flags: [String: Bool] = [:]
+    /// Who is TALKING, as opposed to merely open. Only the microphone ever
+    /// publishes here, and only while the board ducks further while talking.
+    private var talk: [String: Bool] = [:]
+    /// Which mixers have their music below unity right now. What the on air
+    /// sound's leveller holds on: see `musicDown`.
+    private var down: [String: Bool] = [:]
+    private var duckingOn = true
     private let lock = NSLock()
 
     func publish(_ key: String, _ isLoud: Bool) {
@@ -30,7 +37,34 @@ final class DuckBus {
         return flags.values.contains(true)
     }
     func forget(_ key: String) {
-        lock.lock(); flags.removeValue(forKey: key); lock.unlock()
+        lock.lock()
+        flags.removeValue(forKey: key)
+        talk.removeValue(forKey: key)
+        down.removeValue(forKey: key)
+        lock.unlock()
+    }
+    func publishTalk(_ key: String, _ talking: Bool) {
+        lock.lock(); talk[key] = talking; lock.unlock()
+    }
+    func publishDown(_ key: String, _ isDown: Bool) {
+        lock.lock(); down[key] = isDown; lock.unlock()
+    }
+    /// Whether ducking is on at all. Set by the group with its mixers.
+    var ducking: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return duckingOn }
+        set { lock.lock(); duckingOn = newValue; lock.unlock() }
+    }
+    var talking: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return talk.values.contains(true)
+    }
+    /// Is the music really ducked on some card right now: ducking on and a
+    /// mixer's duck gain below unity. The on air leveller holds on this and
+    /// nothing looser; holding whenever a microphone was open, ducking or
+    /// not, left a hot master 10 dB over the target on Windows.
+    var musicDown: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return duckingOn && down.values.contains(true)
     }
 }
 
@@ -60,6 +94,14 @@ final class Mixer {
 
     var ducking = true
     var duckDB: Float = C.defaultDuckDB
+    /// Duck further while talking: a second stage under the open microphone's
+    /// duck, only while `DuckBus.talking`. See `talkRamp`.
+    var talkDuck = false
+    var talkDuckDB: Double = C.defaultTalkDuckDB
+    /// Soft clip the air and send sums. Off only while the on air sound is
+    /// active, because its ceiling does that job on the summed show. The
+    /// presenter's own output is bent either way.
+    var airSoftClip = true
     var bedFadeIn = C.fadeInBed
     var bedFadeOut = C.fadeOutBed
 
@@ -145,6 +187,11 @@ final class Mixer {
     private var voices: [Voice] = []
     private let voiceLock = NSLock()
     private var duck: Float = 1.0
+    private var talk: Float = 1.0
+    private var talkAim: Float = 1.0
+    private var talkFrom: Float = 1.0
+    private var talkBuf = UnsafeMutablePointer<Float>.allocate(capacity: 4096)
+    private var talkCapacity = 4096
     private var playlistFader: Float = C.defaultPlaylistVolume
     private(set) var peak: Float = 0
 
@@ -183,6 +230,7 @@ final class Mixer {
         voiceBuf.deallocate(); rampBuf.deallocate(); duckBuf.deallocate()
         airBuf.deallocate(); srcBuf.deallocate()
         sendBuf.deallocate(); takenBuf.deallocate()
+        talkBuf.deallocate()
     }
 
     private func grow(_ frames: Int) {
@@ -233,7 +281,7 @@ final class Mixer {
     }
 
     func setDevice(uid: String?) {
-        stopAll(fadeOut: 0.0)
+        stopAll(fadeOut: 0.0, atOnce: true)
         deviceUID = uid
         stop()
         start()
@@ -329,17 +377,28 @@ final class Mixer {
         return stopped
     }
 
+    /// Stop every voice. Returns how many were playing.
+    ///
+    /// `fadeOut` nought is the abrupt stop a board can ask for, and it is
+    /// still C.abruptStopSeconds long. It used to take every voice out on the
+    /// spot, so the next sample was zero whatever the last one had been: on
+    /// Windows a tone at -3 dBFS stepped to nothing in one sample, a click on
+    /// every Stop everything with the stop fade off. Windows 4.0.0.
+    ///
+    /// `atOnce` is for taking a card down or rebuilding it, where there is no
+    /// next block to ramp in and the voices must close now.
     @discardableResult
-    func stopAll(fadeOut: Double? = nil) -> Int {
-        let fade = fadeOut ?? C.fadeOutPanic
+    func stopAll(fadeOut: Double? = nil, atOnce: Bool = false) -> Int {
+        var fade = fadeOut ?? C.fadeOutPanic
+        if !atOnce { fade = max(fade, C.abruptStopSeconds) }
         voiceLock.lock()
         var stopped = 0
         for v in voices {
             if !v.releasing { stopped += 1 }
-            v.release(fadeOut: fade)
+            v.release(fadeOut: atOnce ? 0.0 : fade)
         }
         voiceLock.unlock()
-        if fade <= 0.0 { reap(force: true) }
+        if atOnce { reap(force: true) }
         return stopped
     }
 
@@ -380,7 +439,7 @@ final class Mixer {
     /// minus nine decibels the attack really takes about 77 ms and the release
     /// about 452 ms. Making it "reach the target in DUCK_ATTACK seconds" would
     /// slow the duck by half and change how the show sounds.
-    private func duckRamp(frames: Int) -> Float? {
+    private func floorRamp(frames: Int) -> Float? {
         let anyLoud: Bool = {
             voiceLock.lock(); defer { voiceLock.unlock() }
             return voices.contains { $0.isLoud && !$0.finished && !$0.releasing }
@@ -403,6 +462,69 @@ final class Mixer {
         }
         duck = newDuck
         return nil
+    }
+
+    /// The floor and the second stage together: `duckBuf` holds their product
+    /// and nil comes back, or the flat value does. `_duck_ramp`.
+    private func duckRamp(frames: Int) -> Float? {
+        let floor = floorRamp(frames: frames)
+        let further = talkRamp(frames: frames)
+        duckBus.publishDown(key, ducking && (duck < 0.999 || talk < 0.999))
+        if further == 1.0 { return floor }
+        if let floor, let further { return floor * further }
+        for i in 0..<frames {
+            duckBuf[i] = (floor ?? duckBuf[i]) * (further ?? talkBuf[i])
+        }
+        return nil
+    }
+
+    /// Where the second stage should sit: further down only while the voice
+    /// is going, and only with ducking on AND the board asking for it.
+    private func talkTarget() -> Float {
+        (ducking && talkDuck && duckBus.talking) ? dbToGain(-abs(talkDuckDB)) : 1.0
+    }
+
+    /// The second stage's gain this block, into `talkBuf`, or flat. Unlike the
+    /// floor, its times are the WHOLE move whatever the depth, so the 30 ms
+    /// attack is 30 ms at any setting.
+    private func talkRamp(frames: Int) -> Float? {
+        let target = talkTarget()
+        if target != talkAim {
+            talkAim = target
+            talkFrom = talk
+        }
+        if abs(talk - target) < 1e-6 { talk = target; return target }
+        if frames > talkCapacity {
+            talkBuf.deallocate()
+            talkCapacity = frames * 2
+            talkBuf = .allocate(capacity: talkCapacity)
+        }
+        let span = target < talk ? C.talkDuckAttack : C.talkDuckRelease
+        var distance = abs(target - talkFrom)
+        if distance == 0 { distance = abs(target - talk) }
+        let step = distance * Float(frames) / Float(max(1, Int(span * sampleRate)))
+        let delta = target - talk
+        let new = talk + min(abs(delta), step) * (delta > 0 ? 1.0 : -1.0)
+        if frames == 1 {
+            talkBuf[0] = talk
+        } else {
+            let inc = (new - talk) / Float(frames - 1)
+            for i in 0..<frames { talkBuf[i] = talk + inc * Float(i) }
+        }
+        talk = new
+        return nil
+    }
+
+    /// With nothing playing, the duck goes straight to where it SHOULD be
+    /// rather than gliding: nothing can be heard to move, and a bed started
+    /// under an open microphone used to come in at full level and take 80 ms
+    /// to come down on Windows.
+    private func settleDuck() {
+        duck = (ducking && duckBus.loud) ? dbToGain(duckDB) : 1.0
+        talk = talkTarget()
+        talkFrom = talk
+        talkAim = talk
+        duckBus.publishDown(key, ducking && (duck < 0.999 || talk < 0.999))
     }
 
     /// Where the output starts rounding off rather than being sawn flat.
@@ -439,11 +561,13 @@ final class Mixer {
         let wantAir = tap != nil || wantSend
         if wantAir { airBuf.update(repeating: 0, count: count) }
 
+        snapDuckWhenIdle()
         let flatDuck = duckRamp(frames: frames)
 
         voiceLock.lock()
         let snapshot = voices
         voiceLock.unlock()
+        if snapshot.isEmpty { settleDuck() }
 
         // The playlist fader glides at one gain unit per VOLUME_GLIDE, the same
         // shape as the duck, because a gain that steps between blocks clicks.
@@ -531,7 +655,12 @@ final class Mixer {
         // undo it. A monitor that starves returns silence rather than stalling.
         if let monitor = monitorSource {
             srcBuf.update(repeating: 0, count: count)
-            monitor.read(frames: frames, into: srcBuf)
+            if let inputs = monitor as? SourceMonitor {
+                // At THIS card's rate, which need not be the main output's.
+                inputs.read(frames: frames, rate: sampleRate, into: srcBuf)
+            } else {
+                monitor.read(frames: frames, into: srcBuf)
+            }
             for i in 0..<count { out[i] += srcBuf[i] }
         }
 
@@ -567,12 +696,12 @@ final class Mixer {
                 } else {
                     sendBuf.update(from: airBuf, count: count)
                 }
-                softClip(sendBuf, count: count)
+                if airSoftClip { softClip(sendBuf, count: count) }
                 sendTap?.write(key: key, samples: sendBuf, frames: frames,
                                rate: sampleRate)
             }
             if tap != nil {
-                softClip(airBuf, count: count)
+                if airSoftClip { softClip(airBuf, count: count) }
                 tap?.write(key: key, samples: airBuf, frames: frames, rate: sampleRate)
             }
         }
@@ -604,6 +733,24 @@ extension Mixer {
         }
         feed.read(frames: frames, into: out)
         return true
+    }
+}
+
+extension Mixer {
+
+    /// With nothing playing, the duck goes straight to where it SHOULD be,
+    /// not back to full. Nothing can be heard to move, and a bed started under
+    /// an open microphone used to come in at full level and take 80 ms to
+    /// come down: measured on Windows, 8.3 dB loud for its first 10 ms.
+    /// Windows 4.0.0, `Mixer.render`. Called once a block, before the ramp.
+    fileprivate func snapDuckWhenIdle() {
+        voiceLock.lock()
+        let idle = voices.isEmpty
+        voiceLock.unlock()
+        guard idle else { return }
+        duckBus.publish(key, false)
+        // The floor duck and the talk stage together, as Windows snaps both.
+        settleDuck()
     }
 }
 

@@ -571,6 +571,9 @@ final class Streamer {
     /// Told when the state changes, so the window can speak it and relabel a
     /// menu. Always called on the main queue.
     var onState: ((StreamState, String) -> Void)?
+    /// Told, on the main queue, when the stream falls behind or loses audio
+    /// (Windows 4.0.1, `on_trouble`). One sentence.
+    var onSay: ((String) -> Void)?
 
     private var bus: AirBus?
     private weak var group: MixerGroup?
@@ -617,7 +620,7 @@ final class Streamer {
             return false
         }
 
-        let bus = AirBus(sampleRate: rate)
+        let bus = AirBus(sampleRate: rate, cut: true)
         self.bus = bus
         self.group = group
         group.addAirBus(bus)
@@ -637,6 +640,9 @@ final class Streamer {
 
         let t = Thread { [weak self] in self?.run(rate: rate, generation: run) }
         t.name = "dropdeck-stream"
+        // The thread that sends the show. It had no QoS at all, which under
+        // load is the lowest a thread can be scheduled at (Windows 4.0.1).
+        t.qualityOfService = .userInitiated
         thread = t
         t.start()
         return true
@@ -731,10 +737,14 @@ final class Streamer {
                                          frameCapacity: AVAudioFrameCount(chunk))
         else { return }
         var interleaved = [Float](repeating: 0, count: chunk * 2)
+        // The on air sound, this stream's own. See OnAirSound.swift.
+        let onAir = ProgramChain(samplerate: rate, maxFrames: chunk)
 
         var backoff = 1.0
         var lastAudio = ProcessInfo.processInfo.systemUptime
         var failed = false
+        // Behind and losing audio, said as they happen (Windows 4.0.1).
+        var watch = BehindWatch()
 
         /// One failure, decided: stop for good, or wait and go round again.
         /// Returns false when the run is over.
@@ -777,6 +787,7 @@ final class Streamer {
                 applyState(.live, settings.host, generation: run)
                 liveSince = Date()
                 lastAudio = ProcessInfo.processInfo.systemUptime
+                watch.connected(dropped: bus.dropped)
                 // Whatever is playing, again on every new connection: a
                 // server that dropped us has forgotten the title too.
                 lock.lock(); let title = currentTitle; lock.unlock()
@@ -797,9 +808,16 @@ final class Streamer {
                 continue
             }
             lastAudio = ProcessInfo.processInfo.systemUptime
+            // No time measured on this stream, so a stream that is behind is
+            // put down to the connection, exactly as Windows' Icecast one is.
+            for said in watch.watch(waiting: behindSeconds, now: lastAudio, work: 0, net: 0,
+                                    shed: 0, dropped: bus.dropped) {
+                DispatchQueue.main.async { [weak self] in self?.onSay?(said) }
+            }
 
             interleaved.withUnsafeMutableBufferPointer { raw in
                 bus.read(frames: chunk, into: raw.baseAddress!)
+                onAir.process(raw.baseAddress!, frames: chunk)
                 pcm.frameLength = AVAudioFrameCount(chunk)
                 guard let channels = pcm.floatChannelData else { return }
                 for i in 0..<chunk {
@@ -1145,7 +1163,8 @@ final class Streamer {
             // The one thing about a live stream you cannot hear for yourself,
             // because you are still monitoring your own voice either way.
             if !settings.sendMic {
-                parts.append("WITHOUT your microphone, which Preferences, Streaming turns on")
+                parts.append("WITHOUT your microphone: Send my microphone is off, "
+                             + "on the Microphone page")
             }
             parts.append("to \(settings.host)")
             // **Whether anything has actually left the machine** (W384-17).

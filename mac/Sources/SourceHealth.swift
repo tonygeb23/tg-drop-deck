@@ -84,12 +84,15 @@ enum SourceHealth {
     }
 
     /// The whole thing as one piece of prose, for reading aloud.
-    static func report(_ findings: [Finding], micOnAir: Bool, micOpen: Bool) -> String {
+    /// `micKeptOut` is why the microphone is kept out, `micOffAirReason`, so
+    /// this says the same reason Command M does (Windows 4.0.1).
+    static func report(_ findings: [Finding], micOnAir: Bool, micOpen: Bool,
+                       micKeptOut: String = "") -> String {
         var out: [String] = []
-        out.append(micOpen
-            ? (micOnAir ? "Your microphone is open and going out."
-                        : "Your microphone is open, and it is NOT going out.")
-            : "Your microphone is not open.")
+        out.append(!micOpen ? "Your microphone is not open."
+            : !micKeptOut.isEmpty ? "Your microphone is open, and it is NOT going out: \(micKeptOut)."
+            : micOnAir ? "Your microphone is open and going out."
+            : "Your microphone is open, and it is NOT going out.")
         if findings.isEmpty {
             out.append("There are no other sources. Option Shift S adds one.")
         } else {
@@ -117,6 +120,8 @@ final class SourceHealthPanel: NSObject {
     private let speaker: Speaker
     private let micOnAir: Bool
     private let micOpen: Bool
+    /// Why the microphone is kept out, or "".
+    var micKeptOut = ""
     private var results: NSTextView!
     private var busy = false
 
@@ -183,7 +188,8 @@ final class SourceHealthPanel: NSObject {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
         }
         let findings = SourceHealth.read(watched, running: running)
-        let text = SourceHealth.report(findings, micOnAir: micOnAir, micOpen: micOpen)
+        let text = SourceHealth.report(findings, micOnAir: micOnAir, micOpen: micOpen,
+                                       micKeptOut: micKeptOut)
         results.string = text
         results.setSelectedRange(NSRange(location: 0, length: 0))
         speaker.announceAnswer(text)

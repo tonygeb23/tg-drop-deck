@@ -10,6 +10,11 @@
 //       refusal, hang up and silence proofs.
 //   keycheck_probe radio <host> <port> <seconds>
 //       A headless Streamer, for the refused password proof.
+//   keycheck_probe stopconnect <base> <key> <after>
+//       An RTMPClient connecting to a server that never answers, hung up
+//       after <after> seconds the way Command+B coming off air hangs it up,
+//       for the proof that the attempt ends at once rather than at its
+//       deadline.
 
 import Foundation
 import Darwin
@@ -64,8 +69,12 @@ case "video":
     let group = MixerGroup(mainDeviceUID: nil, bankDevices: [:])
     let streamer = VideoStreamer()
     var states: [String] = []
+    // When each state arrived, from the start, so a give up can be timed.
+    var times: [Double] = []
+    let began = ProcessInfo.processInfo.systemUptime
     streamer.onState = { state, detail in
         states.append(detail.isEmpty ? state.rawValue : "\(state.rawValue): \(detail)")
+        times.append(ProcessInfo.processInfo.systemUptime - began)
     }
     var settings = VideoStreamSettings()
     settings.host = args[1]
@@ -83,6 +92,7 @@ case "video":
     emit([
         "started": started,
         "states": states,
+        "times": times,
         "final": streamer.state.rawValue,
         "detail": streamer.detail,
         "attempts": streamer.attempts,
@@ -117,6 +127,34 @@ case "radio":
     ])
     streamer.stop(group: group)
     group.stop()
+
+case "stopconnect":
+    guard args.count >= 4 else { print("stopconnect <base> <key> <after>"); exit(2) }
+    let client = RTMPClient(url: args[1], key: args[2])
+    let after = Double(args[3]) ?? 1
+    let began = ProcessInfo.processInfo.systemUptime
+    let done = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var said = ""
+    var endedAt = 0.0
+    let worker = Thread {
+        var text = "connected"
+        do { try client.connect(timeout: C.streamTimeout) } catch { text = "\(error)" }
+        lock.lock(); said = text; endedAt = ProcessInfo.processInfo.systemUptime; lock.unlock()
+        done.signal()
+    }
+    worker.start()
+    Thread.sleep(forTimeInterval: after)
+    let closedAt = ProcessInfo.processInfo.systemUptime
+    client.close()
+    _ = done.wait(timeout: .now() + 20)
+    lock.lock()
+    emit([
+        "error": said,
+        "after_close": endedAt > 0 ? endedAt - closedAt : -1,
+        "seconds": endedAt > 0 ? endedAt - began : -1,
+    ])
+    lock.unlock()
 
 default:
     print("unknown mode \(mode)")

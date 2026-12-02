@@ -89,20 +89,117 @@ extension MainWindow {
         recordOverlay.setTitle(nowPlayingTitle)
     }
 
-    /// What Preferences, OK does about the picture in use: rebuild it only
-    /// when something the PICTURE is made from changed and something holds
-    /// it, and say so only when that is the air or a recording, because a
-    /// momentary preview is invisible. The title is not a picture field: it
-    /// follows the track on its own.
+    /// What Preferences, OK does about the picture in use. Windows 4.0.1's
+    /// `_picture_after_settings`.
+    ///
+    /// `rebuild`: something the LOOK is made from changed and something holds
+    /// the picture. The size and the frame rate are not the look: they are
+    /// fixed when the encoder starts, so rebuilding for them took the camera
+    /// down and up mid show for nothing. The title is not a picture field
+    /// either: it follows the track on its own.
+    ///
+    /// `tellResult`: the rebuild is on the air or in a recording, so what it
+    /// came up as is said once it has (`sayPictureWhenReady`), off the
+    /// RESULT: a camera that will not open is a card, and saying "a camera"
+    /// would be untrue. A momentary preview is invisible and says nothing.
+    ///
+    /// `say`: on the air or recording, the size, the frame rate or the
+    /// picture quality changed, and those start next time.
     static func picturePrefsChange(before: PictureSettings, after: PictureSettings,
-                                   held: Bool, live: Bool) -> (rebuild: Bool, say: String?) {
-        guard held, PictureFeed.comparable(before) != PictureFeed.comparable(after) else {
-            return (false, nil)
-        }
-        return (true, live ? picturePrefsSentence : nil)
+                                   held: Bool, live: Bool, bitrateBefore: Int = 0,
+                                   bitrateAfter: Int = 0)
+        -> (rebuild: Bool, tellResult: Bool, say: String?) {
+        let rebuild = held && pictureLook(before) != pictureLook(after)
+        let sized = before.videoWidth != after.videoWidth
+            || before.videoHeight != after.videoHeight || before.videoFPS != after.videoFPS
+            || bitrateBefore != bitrateAfter
+        return (rebuild, rebuild && live, live && sized ? picturePrefsSentence : nil)
     }
 
-    static let picturePrefsSentence = "The picture in use now follows the new settings"
+    /// The settings as far as the look goes: `PictureFeed.comparable` less
+    /// the size and the frame rate. Windows' `_PICTURE_SIZE_KEYS`.
+    static func pictureLook(_ settings: PictureSettings) -> PictureSettings {
+        var look = PictureFeed.comparable(settings)
+        look.videoWidth = 0
+        look.videoHeight = 0
+        look.videoFPS = 0
+        return look
+    }
+
+    static let picturePrefsSentence = "The new picture size and quality start the next "
+        + "time you go live or record the picture"
+
+    /// Once a rebuilt picture is up, say what it is, after whatever is being
+    /// said rather than over it. The same words Option+Shift+V uses.
+    func sayPictureWhenReady() {
+        let kind = board.picture
+        let label = (C.pictureLabels[kind] ?? kind).lowercased()
+        let feed = pictureFeed
+        let showing = showingPicture, recording = videoRecorder.isRecording
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = feed.waitReady(timeout: C.cameraOpenTimeout)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                feed.setTitle(self.nowPlayingTitle)
+                let fell = feed.fallenBack || !feed.reason.isEmpty
+                    || (!feed.kind.isEmpty && feed.kind != kind)
+                let said = fell
+                    ? "Asked for \(label), and a card is showing instead"
+                      + (feed.reason.isEmpty ? "" : ": \(feed.reason)")
+                    : "\(MainWindow.pictureVerb(showing: showing, recording: recording)) \(label)"
+                self.speaker.announce(said, interrupt: false)
+                self.updateStatusLine()
+            }
+        }
+    }
+
+    /// Preferences, Look through the camera now. Opens the camera chosen in
+    /// the boxes, says what it can see, and lets it go. Nothing is broadcast.
+    ///
+    /// **Through the shared feed, and not while anything holds it.** Windows
+    /// builds a camera of its own here and refuses while the feed is running,
+    /// because a second owner of a camera takes it off the air; the Mac has
+    /// one feed for every holder, so the refusal is the same and the look is
+    /// a preview's hold on that feed.
+    func lookThroughCamera(show: String, camera: String,
+                           say: @escaping (String) -> Void) {
+        guard C.pictureNeedsCamera.contains(show) else {
+            say("Set Show to a camera first.")
+            return
+        }
+        guard !camera.isEmpty else {
+            say("There is no camera to look through.")
+            return
+        }
+        let feed = pictureFeed
+        if feed.held {
+            let holders = feed.describeHolders()
+            let who = holders.isEmpty ? "Something"
+                : holders.prefix(1).uppercased() + holders.dropFirst()
+            say("\(who) already has the camera, so it cannot be opened twice. Press "
+                + "Command+Shift+F to look through the one that is running.")
+            return
+        }
+        say("Opening the camera...")
+        var settings = pictureSettings()
+        settings.picture = C.pictureCamera
+        settings.camera = camera
+        DispatchQueue.global(qos: .userInitiated).async {
+            feed.acquire(PictureFeed.forPreview, settings: settings)
+            defer { feed.release(PictureFeed.forPreview) }
+            _ = feed.waitReady(timeout: C.cameraOpenTimeout)
+            let answer: String
+            if let frame = feed.latest(), !feed.fallenBack {
+                let watcher = Framer(level: C.framingOff)
+                let reading = watcher.measure(frame)
+                let what = feed.describe()
+                answer = (what.isEmpty ? "" : "\(what). ") + "\(reading.sentence())."
+            } else {
+                answer = feed.reason.isEmpty ? "The camera gave no picture." : feed.reason
+            }
+            DispatchQueue.main.async { say(answer) }
+        }
+    }
 
     // ------------------------------------------------------ the stream's hold ---
 

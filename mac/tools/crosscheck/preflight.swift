@@ -174,4 +174,38 @@ for pair in [("youtube", "rtmps://a.rtmps.youtube.com/live2/k"),
         }
     }
 }
+// ------------------------------------------------------------ held keys ---
+for held in [Secrets.KeyHeld.forAnotherHost, .notTied] {
+    for host in ["", "rtmp://new.example/live/KEY", "rtmps://a.rtmps.youtube.com/live2"] {
+        for tied in ["", "rtmps://old.example/live"] {
+            var s = PreflightSettings()
+            s.host = host; s.keyHeld = held; s.keyTiedTo = tied
+            out.append("held|\(held.rawValue)|\(host)|\(tied)|"
+                     + Preflighter.heldKeySentence(s))
+        }
+    }
+}
+for host in ["", "rtmp://new.example/live/KEY"] {
+    var s = PreflightSettings()
+    s.host = host
+    out.append("unconfirmed|\(host)|\(Preflighter.unconfirmedKeySentence(s))")
+}
+for (held, unconfirmed, password) in [(Secrets.KeyHeld?.some(.forAnotherHost), false, ""),
+                                      (.some(.notTied), false, ""),
+                                      (nil, true, "secret")] {
+    var s = PreflightSettings()
+    s.server = "rtmp"; s.host = "rtmp://new.example/live"; s.mount = ""
+    s.name = ""; s.password = password; s.format = "aac"; s.bitrate = 128
+    s.picture = C.pictureCard; s.pictureFile = ""; s.camera = ""
+    s.videoWidth = 1280; s.videoHeight = 720; s.videoFPS = 30; s.videoBitrate = 2500
+    s.keyHeld = held; s.keyTiedTo = "rtmp://old.example/live"; s.keyUnconfirmed = unconfirmed
+    var b = PreflightBoard()
+    b.liveTo = C.liveToVideo; b.videoServer = "rtmp"
+    b.streamMic = true; b.streamTitles = true
+    let pf = Preflighter.check(settings: s, board: b)
+    out.append("keyorder|\(held?.rawValue ?? "")|\(py(unconfirmed))|\(pf.notes.count)")
+    for note in pf.notes {
+        out.append("  note|\(note.level.rawValue)|\(note.fix)|\(note.text)")
+    }
+}
 print(out.joined(separator: "\n"))

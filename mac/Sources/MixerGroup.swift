@@ -6,6 +6,7 @@
 // that routing the beds elsewhere does not silently disable it.
 
 import Foundation
+import CoreAudio
 
 final class MixerGroup {
 
@@ -49,21 +50,50 @@ final class MixerGroup {
     var lastError: String? { primary?.lastError ?? mixers.values.compactMap(\.lastError).first }
     var sampleRate: Double { primary?.sampleRate ?? C.defaultSampleRate }
 
+    /// How a card is looked up. The self test hands in its own.
+    let cards: Cards
+    /// What this group is really built on, after a missing card was left out
+    /// and a card that would not open fell back. `followBoardCards` compares a
+    /// board's plan with this, and rebuilds only when they really differ.
+    private(set) var plan = CardPlan()
+    /// Cards present that would not open, one sentence each, in Windows'
+    /// words. Set by `start`.
+    private(set) var problems: [String] = []
+    /// The monitor card would not open, so what you hear went to the system
+    /// default. Remembered apart from "no monitor card", because that means
+    /// "the same card as the soundboard" and the fallback must NOT mean that.
+    private(set) var monitorFellBack = false
+    /// What the last rebuild was asked for, before anything was looked up.
+    private var asked = CardPlan()
+
     init(mainDeviceUID: String?, bankDevices: [Int: String],
-         monitorDeviceUID: String? = nil, monitorEverything: Bool = true) {
+         monitorDeviceUID: String? = nil, monitorEverything: Bool = true,
+         cards: Cards = .live) {
         cache = DecodeCache(rate: C.defaultSampleRate)
         self.monitorEverything = monitorEverything
+        self.cards = cards
         rebuild(mainDeviceUID: mainDeviceUID, bankDevices: bankDevices,
                 monitorDeviceUID: monitorDeviceUID)
     }
 
-    func rebuild(mainDeviceUID: String?, bankDevices: [Int: String],
-                 monitorDeviceUID: String? = nil) {
+    func rebuild(mainDeviceUID asked: String?, bankDevices askedBanks: [Int: String],
+                 monitorDeviceUID askedMonitor: String? = nil) {
         stop()
         mixers.removeAll()
         bankMixer.removeAll()
         monitor = nil
-        monitorUID = monitorDeviceUID
+        monitorUID = askedMonitor
+        monitorFellBack = false
+        problems = []
+        // Nothing is looked up here. This runs inside the window's init, which
+        // is inside the launch event, where touching Core Audio can deadlock
+        // the app before it draws (see MainWindow.startAudio). `settle`, at the
+        // start of `start`, is where the cards are asked about.
+        let mainDeviceUID = asked.flatMap { $0.isEmpty ? nil : $0 }
+        let bankDevices = askedBanks.filter { !$0.value.isEmpty }
+        let monitorDeviceUID = askedMonitor
+        self.asked = CardPlan(main: mainDeviceUID, banks: bankDevices, monitor: askedMonitor)
+        plan = self.asked
 
         let mainKey = mainDeviceUID ?? "default"
         let main = Mixer(key: mainKey, deviceUID: mainDeviceUID,
@@ -86,6 +116,13 @@ final class MixerGroup {
             }
         }
         wireMonitorMixer(monitorDeviceUID)
+        for m in mixers.values { m.airSoftClip = airSoftClip }
+    }
+
+    /// Soft clip the air and send sums, on every mixer, new ones included.
+    /// Off only while the on air sound is active. See `Mixer.airSoftClip`.
+    var airSoftClip = true {
+        didSet { for m in mixers.values { m.airSoftClip = airSoftClip } }
     }
 
     /// Give the presenter's own card a mixer, making one if the show is not
@@ -118,7 +155,13 @@ final class MixerGroup {
     func wireMonitor() {
         for m in mixers.values { m.monitorTap = nil; m.monitorFeed = nil }
         monitorBus = nil
-        guard monitorEverything, let listening = monitor ?? primary else { return }
+        // **No monitor card, no gathering** (Windows 3.10.1). With none chosen
+        // there is nowhere to gather the show: each card plays its own sounds
+        // and nothing else. This used to hand the main card every other
+        // card's show, so a bank sent to its own channel of a desk came out of
+        // the main card as well, and nobody could ride it. A monitor card that
+        // fell back to the default is still a monitor card.
+        guard monitorEverything, let listening = monitor else { return }
         let others = mixers.values.filter { $0 !== listening }
         guard !others.isEmpty else { return }
         let bus = AirBus(sampleRate: listening.sampleRate,
@@ -171,10 +214,18 @@ final class MixerGroup {
     }
 
     func start() {
+        settle()
         if !taps.isEmpty {
             for m in mixers.values { m.tap = taps }
         }
-        for m in mixers.values { m.start() }
+        var failed: [Mixer] = []
+        for m in mixers.values {
+            m.start()
+            if m.deviceUID != nil && !m.isRunning && m !== primary { failed.append(m) }
+            if m === primary && plan.main != nil && !m.isRunning { failed.append(m) }
+        }
+        problems = []
+        fallBack(from: failed)
         // Everything cached was decoded for whatever rate we guessed before a
         // device answered. If the real one differs, throw it away once here
         // rather than have each voice discover it.
@@ -226,9 +277,12 @@ final class MixerGroup {
             m.playlistGain = board.playlistVolume
             m.ducking = board.ducking
             m.duckDB = board.duckDB
+            m.talkDuck = board.talkDuck
+            m.talkDuckDB = board.talkDuckDB
             m.bedFadeIn = board.bedFadeIn
             m.bedFadeOut = board.bedFadeOut
         }
+        duckBus.ducking = board.ducking
     }
 
     func setBusGain(_ bus: String, _ value: Float) {
@@ -237,12 +291,14 @@ final class MixerGroup {
 
     var ducking: Bool {
         get { primary?.ducking ?? true }
-        set { for m in mixers.values { m.ducking = newValue } }
+        set { for m in mixers.values { m.ducking = newValue }; duckBus.ducking = newValue }
     }
 
+    /// `atOnce` only for taking the cards down or rebuilding them. See
+    /// `Mixer.stopAll`.
     @discardableResult
-    func stopAll(fadeOut: Double? = nil) -> Int {
-        mixers.values.reduce(0) { $0 + $1.stopAll(fadeOut: fadeOut) }
+    func stopAll(fadeOut: Double? = nil, atOnce: Bool = false) -> Int {
+        mixers.values.reduce(0) { $0 + $1.stopAll(fadeOut: fadeOut, atOnce: atOnce) }
     }
 
     @discardableResult
@@ -282,6 +338,157 @@ final class MixerGroup {
                 guard let d = slot.duration ?? AudioFile.probe(path)?.duration else { continue }
                 if d <= C.preloadSeconds { _ = cache.cached(path) }
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------ which cards ---
+
+/// How a card UID is turned into a device, and into a name to say. The live
+/// one asks Core Audio; the self test hands in a table, so every rule here is
+/// provable with no sound card at all.
+struct Cards {
+    /// The device a UID is on this machine, nil when it is not here. A nil UID
+    /// asks for the system default output.
+    var resolve: (String?) -> AudioDeviceID?
+    /// What a card is called, when it is here.
+    var name: (String) -> String?
+
+    static let live = Cards(
+        resolve: { uid in
+            guard let uid else { return AudioDevices.defaultOutput() }
+            return AudioDevices.deviceID(forUID: uid)
+        },
+        name: { AudioDevices.name(forUID: $0) })
+
+    func present(_ uid: String) -> Bool { resolve(uid) != nil }
+}
+
+/// The cards a group is built on: what was asked for, less what is not here.
+struct CardPlan: Equatable {
+    /// nil is the system default.
+    var main: String?
+    /// Only banks on a card of their own.
+    var banks: [Int: String] = [:]
+    /// nil is no monitor card: what you hear is the soundboard's own card.
+    var monitor: String?
+    /// What was asked for and is not plugged in.
+    var missingMain: String?
+    var missingBanks: [Int: String] = [:]
+    var missingMonitor: String?
+
+    /// The same cards, whatever is missing. What `followBoardCards` asks.
+    func sameCards(as other: CardPlan) -> Bool {
+        main == other.main && banks == other.banks && monitor == other.monitor
+    }
+}
+
+extension MixerGroup {
+
+    /// The cards asked about, before anything opens. Called by `start`.
+    ///
+    /// **A card the board names and this Mac does not have is never handed to
+    /// Core Audio**, which would quietly open the system default instead: a
+    /// missing bank card plays on the main output and a missing monitor card
+    /// is no monitor card, as Windows does (3.10.1). A missing MAIN card is
+    /// the system default, which is what Core Audio gives it, and that one is
+    /// said by `cardsNotHere`.
+    ///
+    /// **One card under two names is one mixer.** A bank or a monitor named by
+    /// the default card's own UID, while the main output is the default, would
+    /// otherwise be a second output stream on the same hardware.
+    func settle() {
+        plan = MixerGroup.plan(main: asked.main, banks: asked.banks, monitor: asked.monitor,
+                               cards: cards)
+        let mainCard = cards.resolve(plan.main)
+        for (key, m) in mixers where m !== primary {
+            guard let uid = m.deviceUID else { continue }
+            let card = cards.resolve(uid)
+            let missing = card == nil
+            guard missing || card == mainCard else { continue }
+            mixers.removeValue(forKey: key)
+            for (bank, held) in bankMixer where held === m { bankMixer[bank] = primary }
+            if monitor === m { monitor = missing ? nil : primary }
+        }
+    }
+
+    /// A board's cards on this machine: a missing main card is the system
+    /// default, a missing bank card is the main output, a missing monitor card
+    /// is no monitor card. Windows' `_resolve_bank_devices` and friends, which
+    /// turn a name that is not here into None.
+    static func plan(main: String?, banks: [Int: String], monitor: String?,
+                     cards: Cards) -> CardPlan {
+        var plan = CardPlan()
+        if let uid = main, !uid.isEmpty {
+            if cards.present(uid) { plan.main = uid } else { plan.missingMain = uid }
+        }
+        for (bank, uid) in banks where !uid.isEmpty {
+            if cards.present(uid) { plan.banks[bank] = uid } else { plan.missingBanks[bank] = uid }
+        }
+        if let uid = monitor, !uid.isEmpty {
+            if cards.present(uid) { plan.monitor = uid } else { plan.missingMonitor = uid }
+        }
+        return plan
+    }
+
+    /// Every card that is here and would not open goes to the system default,
+    /// and the reason is kept in `problems` for the startup line, Preferences
+    /// and the Loaded line. Windows' `MixerGroup._build`.
+    ///
+    /// WHICH role was on that card decides what is said. **A monitor card that
+    /// would not open is never handed to the main card**, which may be a
+    /// virtual cable: the presenter's microphone and the end of track cue
+    /// would go straight into whatever is listening to it. It goes to the
+    /// default, and the sentence says check where that is. Found by Jackson on
+    /// Windows, 10 September 2026, with a sleeping Bluetooth headset.
+    ///
+    /// `open` false is for the self test, which has no card to open.
+    func fallBack(from failed: [Mixer], open: Bool = true) {
+        for gone in failed.sorted(by: { $0.key < $1.key }) {
+            guard let uid = gone.deviceUID else { continue }
+            let wasBank = bankMixer.values.contains { $0 === gone }
+            let wasMonitor = monitor === gone
+            let where_ = cards.name(uid) ?? uid
+            if wasMonitor && wasBank {
+                problems.append("\(where_) could not be opened, so those sounds and what you "
+                    + "hear are both going to the default output instead")
+            } else if wasMonitor {
+                problems.append("\(where_) could not be opened, so what you hear is going to "
+                    + "the default output instead. Check where that is before you say "
+                    + "anything you would not broadcast")
+            } else {
+                problems.append("\(where_) could not be opened, so those sounds are going to "
+                    + "the default output instead")
+            }
+            // The default, which may already have a mixer: the main output on
+            // nil, or a card named by the default's own UID. Never two mixers
+            // on one device.
+            let defaultCard = cards.resolve(nil)
+            let onDefault: (Mixer) -> Bool = { m in
+                m.deviceUID == nil || (m === self.primary && self.plan.main == nil)
+                    || (defaultCard != nil && self.cards.resolve(m.deviceUID) == defaultCard)
+            }
+            let target: Mixer
+            if let existing = mixers.values.first(where: { $0 !== gone && onDefault($0) }) {
+                if open { gone.stop() }
+                mixers.removeValue(forKey: gone.key)
+                target = existing
+            } else {
+                // Moved in place, so everything set on it stays set.
+                mixers.removeValue(forKey: gone.key)
+                if open { gone.setDevice(uid: nil) }
+                mixers["default"] = gone
+                target = gone
+            }
+            for (bank, m) in bankMixer where m === gone { bankMixer[bank] = target }
+            if primary === gone { primary = target }
+            if wasMonitor {
+                monitor = target
+                monitorFellBack = true
+            }
+            if plan.main == uid { plan.main = nil }
+            plan.banks = plan.banks.filter { $0.value != uid }
+            if plan.monitor == uid { plan.monitor = nil }
         }
     }
 }

@@ -14,74 +14,8 @@
 
 import Foundation
 
-/// A fixed size ring that never blocks and never allocates while running.
-///
-/// Each reader takes what it reads away, which is why the microphone keeps two
-/// of these: a presenter on speakers monitors nothing and is still on air.
-final class AudioRing {
-    private var buffer: [Float]
-    private let frames: Int
-    private var write = 0
-    private var filled = 0
-    private let lock = NSLock()
-
-    init(frames: Int) {
-        self.frames = max(1, frames)
-        buffer = [Float](repeating: 0, count: self.frames * 2)
-    }
-
-    var available: Int {
-        lock.lock(); defer { lock.unlock() }
-        return filled
-    }
-
-    func clear() {
-        lock.lock(); write = 0; filled = 0; lock.unlock()
-    }
-
-    func push(_ source: UnsafePointer<Float>, count: Int) {
-        guard count > 0 else { return }
-        lock.lock(); defer { lock.unlock() }
-        buffer.withUnsafeMutableBufferPointer { buf in
-            let base = buf.baseAddress!
-            if count >= frames {
-                base.update(from: source + (count - frames) * 2, count: frames * 2)
-                write = 0
-                filled = frames
-                return
-            }
-            let end = write + count
-            if end <= frames {
-                (base + write * 2).update(from: source, count: count * 2)
-            } else {
-                let first = frames - write
-                (base + write * 2).update(from: source, count: first * 2)
-                base.update(from: source + first * 2, count: (count - first) * 2)
-            }
-            write = end % frames
-            filled = min(frames, filled + count)
-        }
-    }
-
-    /// Zero pads rather than blocking. A starved monitor must never take the
-    /// music down with it.
-    func pull(_ out: UnsafeMutablePointer<Float>, count: Int) {
-        out.update(repeating: 0, count: count * 2)
-        lock.lock(); defer { lock.unlock() }
-        let take = min(count, filled)
-        guard take > 0 else { return }
-        let start = (write - filled + frames * 2) % frames
-        buffer.withUnsafeBufferPointer { buf in
-            let base = buf.baseAddress!
-            for i in 0..<take {
-                let at = (start + i) % frames
-                out[i * 2] = base[at * 2]
-                out[i * 2 + 1] = base[at * 2 + 1]
-            }
-        }
-        filled -= take
-    }
-}
+// The ring both taps use is `AudioRing`, in AudioRing.swift: a port of
+// Windows' `micinput._Ring`, with the fill target that keeps two clocks apart.
 
 /// What is taken off an input with more than one channel.
 ///
@@ -93,11 +27,15 @@ final class AudioRing {
 /// out is stereo, and folding it was throwing the image away: "if I use a
 /// loopback device as my microphone input and have it set to capture both
 /// channels the audio comes out in mono".
+///
+/// `voice` is Windows 4.0.0's "the side with a voice on it" (`SidePicker`), the
+/// default for a new board; `mix` is the plain average, always.
 enum MicChannel: String, CaseIterable {
-    case mix, left, right, stereo
+    case voice, mix, left, right, stereo
     var label: String {
         switch self {
-        case .mix: return "Both, mixed together (a microphone)"
+        case .voice: return "Both, the side with a voice on it"
+        case .mix: return "Both, always mixed"
         case .left: return "Left only"
         case .right: return "Right only"
         case .stereo: return "Keep it in stereo (a loopback, desk or mixer feed)"
@@ -106,6 +44,7 @@ enum MicChannel: String, CaseIterable {
     /// Said out loud when it changes, where the full label is too long.
     var spoken: String {
         switch self {
+        case .voice: return "the side with a voice on it"
         case .mix: return "both channels mixed to mono"
         case .left: return "the left channel only"
         case .right: return "the right channel only"
@@ -134,8 +73,16 @@ final class MicInput {
 
     var gainDB: Float = C.defaultMicGainDB
     var channel: MicChannel = .mix
-    var monitorWanted = false
-    var onAir = true
+    /// A tap switched off is forgotten, so switching it back on primes afresh
+    /// rather than playing what was left in it. Windows' `_forget`.
+    var monitorWanted = false { didSet { if !monitorWanted { monitorRing.forget() } } }
+    var onAir = true { didSet { if !onAir { airRing.forget() } } }
+    /// Listen for the voice, for "Duck further while I am talking". Set from
+    /// the board's `talkDuck`. See `TalkDetector`.
+    var talkDetect = false
+    /// "Both, the side with a voice on it". See `SidePicker`.
+    let sidePicker = SidePicker()
+    let talkDetector = TalkDetector()
 
     /// Measured before processing, because that is what a gain control needs
     /// to be set against.
@@ -149,7 +96,12 @@ final class MicInput {
     private let monitorRing: AudioRing
     private let airRing: AudioRing
 
-    private var outputRate: Double = C.defaultSampleRate
+    /// The rate both rings are read at, which is the main output's. Read by
+    /// the monitor's rate converter: see `SourceGroup.readMonitor(frames:rate:into:)`.
+    private(set) var outputRate: Double = C.defaultSampleRate
+    /// What `open` was asked for, so following a new output rate reopens the
+    /// same thing. nil is the system default input.
+    private var requestedUID: String?
     private var resampler: RTResampler?
     private var stereo: UnsafeMutablePointer<Float>
     private var resampled: UnsafeMutablePointer<Float>
@@ -176,6 +128,8 @@ final class MicInput {
     func open(deviceUID: String?, outputRate: Double) -> Bool {
         guard !isOpen else { return true }
         self.outputRate = outputRate
+        sidePicker.follow(device: deviceUID)
+        requestedUID = deviceUID
         guard input.open(deviceUID: deviceUID) else {
             lastError = input.lastError
             return false
@@ -184,8 +138,10 @@ final class MicInput {
         chain.prepare(rate: outputRate)
         resampler = abs(input.captureRate - outputRate) > 0.5
             ? RTResampler(from: input.captureRate, to: outputRate) : nil
-        monitorRing.clear()
-        airRing.clear()
+        // Both are read at the output's rate, which is what their fill
+        // targets are measured in.
+        monitorRing.clear(rate: outputRate)
+        airRing.clear(rate: outputRate)
         // Ducking is by being OPEN. This is the whole mechanism.
         duckBus.publish(micDuckKey, true)
         return true
@@ -196,17 +152,24 @@ final class MicInput {
         peak = 0
         processedPeak = 0
         duckBus.publish(micDuckKey, false)
+        talkDetector.stop(bus: duckBus, key: micDuckKey)
         monitorRing.clear()
         airRing.clear()
     }
 
     private func handle(_ raw: UnsafePointer<Float>, _ frames: Int, _ channels: UInt32) {
         if frames > capacity { grow(frames) }
-        peak = foldToStereo(raw, frames: frames, channels: channels,
-                            channel: channel, gain: dbToGain(gainDB), into: stereo)
+        if channel == .voice && channels >= 2 {
+            peak = sidePicker.mixDown(raw, frames: frames, step: Int(channels),
+                                      rate: input.captureRate, gain: dbToGain(gainDB),
+                                      into: stereo)
+        } else {
+            peak = foldToStereo(raw, frames: frames, channels: channels,
+                                channel: channel, gain: dbToGain(gainDB), into: stereo)
+        }
 
         // Nothing else is worth doing if nobody is listening.
-        guard monitorWanted || onAir else { return }
+        guard monitorWanted || onAir || talkDetect else { return }
 
         var out = stereo
         var count = frames
@@ -223,6 +186,10 @@ final class MicInput {
         var after: Float = 0
         for i in 0..<(count * 2) { after = max(after, abs(out[i])) }
         processedPeak = after
+        if talkDetect {
+            talkDetector.listen(out, frames: count, thresholdDB: chain.value("gate_threshold"),
+                                rate: outputRate, bus: duckBus, key: micDuckKey)
+        }
 
         // Two separate rings, because each reader takes what it reads away.
         if monitorWanted { monitorRing.push(out, count: count) }
@@ -240,6 +207,7 @@ final class MicInput {
     /// duck itself.
     func readMonitor(frames: Int, into out: UnsafeMutablePointer<Float>) {
         guard isOpen, monitorWanted else {
+            monitorRing.forget()
             out.update(repeating: 0, count: frames * 2)
             return
         }
@@ -249,9 +217,43 @@ final class MicInput {
     /// What the listener hears.
     func readAir(frames: Int, into out: UnsafeMutablePointer<Float>) {
         guard isOpen, onAir else {
+            airRing.forget()
             out.update(repeating: 0, count: frames * 2)
             return
         }
         airRing.pull(out, count: frames)
+    }
+}
+
+extension MicInput {
+
+    /// The output moved to a card with another rate. Follow it. True if the
+    /// rate changed.
+    ///
+    /// A microphone left at the old rate would be heard and sent sharp or flat
+    /// by however far the two differ. **The voice chain follows too**, because
+    /// it runs on the audio AFTER it has been converted to this rate: left at
+    /// the rate it was built at, on a 96 kHz card every filter sat an octave
+    /// up, the 80 Hz high pass cut at 160 and the voice went thin. Windows'
+    /// `set_output_rate`.
+    ///
+    /// An open microphone is closed and opened again on the same input, as
+    /// Windows reopens it, because the resampler and the chain are used by the
+    /// capture callback and must not be changed under it. A closed one only
+    /// has its rings re-rated. If it will not open again, `isOpen` says so and
+    /// `lastError` says why.
+    @discardableResult
+    func setOutputRate(_ rate: Double) -> Bool {
+        guard rate > 0, abs(rate - outputRate) > 0.5 else { return false }
+        guard isOpen else {
+            outputRate = rate
+            monitorRing.clear(rate: rate)
+            airRing.clear(rate: rate)
+            return true
+        }
+        let uid = requestedUID
+        close()
+        open(deviceUID: uid, outputRate: rate)
+        return true
     }
 }
