@@ -8,7 +8,7 @@ They are muscle memory and they are not up for redesign.
 from . import audiofile as _audiofile
 
 APP_NAME = "TG Drop Deck"
-APP_VERSION = "4.0.1"
+APP_VERSION = "4.0.2"
 VENDOR = "TG Studios"
 TAGLINE = "An accessible soundboard for podcasts, radio and live shows."
 
@@ -508,6 +508,21 @@ MIC_CHANNELS = (("voice", "Both, the side with a voice on it"),
 MIC_CHANNEL_KEYS = tuple(key for key, _label in MIC_CHANNELS)
 DEFAULT_MIC_CHANNEL = "voice"
 
+#: What a sound card or cable SOURCE takes from a two channel input. "stereo"
+#: keeps the two sides apart, which is what music from a DJ program on a
+#: virtual cable needs, and is what a source added from 4.0.2 starts on.
+#: "mix" is the plain average and is what every source saved before 4.0.2
+#: has, so a board that exists keeps sending exactly what it sent: a
+#: microphone on one input of an interface would otherwise move to one side.
+#: Timaev_music, 13 December 2026: a cable arrived in mono here and in stereo
+#: in TeamTalk.
+SOURCE_CHANNELS = (("stereo", "Stereo, as it arrives"),
+                   ("mix", "Both, mixed together to mono"),
+                   ("left", "Left only"),
+                   ("right", "Right only"))
+SOURCE_CHANNEL_KEYS = tuple(key for key, _label in SOURCE_CHANNELS)
+DEFAULT_SOURCE_CHANNEL = "stereo"
+
 #: "voice" on a two channel input takes the louder side alone when the other is
 #: this much quieter, and goes back to both when they are within JOIN again.
 #: Levels are smoothed over SMOOTH, a change waits for HOLD of sound pointing
@@ -827,6 +842,10 @@ OTHER THINGS ON THE AIR
   a program at the cable in ITS OWN settings, then choose the cable here.
   Each source has a name, a gain, which channel to take, whether it goes on
   the air, and whether you hear it yourself.
+  Which channel decides stereo or mono for a sound card or a cable. Stereo,
+  as it arrives keeps left and right apart, which is what music wants, and is
+  what a new source starts on. Both, mixed together to mono is what a source
+  you already had is set to, so change it there if a cable sounds mono.
   SOURCE CONTROL, on Alt+Ctrl+Shift+S, is the one for during a show. Up and
   down choose a source, and Tab reaches what to do with it: Muted and Solo
   are check boxes that Space ticks, and Rename and Remove are buttons. In

@@ -214,6 +214,16 @@ And specific to this one:
   File, New keeps the board's choice. Picking a side on old boards made a
   one microphone setup 6 dB hotter overnight and two hosts pump at every
   turn, which is why an existing board keeps `mix`.
+- **A device source can be stereo, and an existing one is never moved to
+  it.** Timaev_music, 13 December 2026: a DJ program on a virtual cable
+  arrived in mono here and in stereo in TeamTalk. A device source is a
+  `MicInput`, which folds two channels to one, so `mix`, `left` and `right`
+  were all mono. `stereo` (4.0.2, `C.SOURCE_CHANNELS`) passes the first two
+  channels through and is what a source ADDED starts on. A saved source keeps
+  `mix`, and so does a missing or unknown value, because a microphone on one
+  input of an interface would move to one side. The microphone is never
+  offered `stereo`. `tests/test_4_0_2.py`, and
+  `tools/check_source_stereo.py` through a real cable.
 - **The on air sound shapes what goes out, never what the presenter hears.**
   `dsp.ProgramChain` runs once each in the stream, both recorders and the
   send, after their bus sums the cards, each with its own state, and the

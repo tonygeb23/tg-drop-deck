@@ -4800,8 +4800,7 @@ class SourcesDialog(wx.Dialog):
     dialog per source, and it is the same shape as the Voice tab.
     """
 
-    CHANNELS = [("mix", "Both, mixed together"), ("left", "Left only"),
-                ("right", "Right only")]
+    CHANNELS = list(C.SOURCE_CHANNELS)
 
     def __init__(self, parent, entries=None):
         super().__init__(parent, title="Audio sources",
@@ -4998,8 +4997,10 @@ class SourcesDialog(wx.Dialog):
             self.device.SetSelection(found if on else 0)
             keys = [key for key, _text in self.CHANNELS]
             channel = entry.get("channel", "mix")
-            self.channel.SetSelection(keys.index(channel)
-                                      if channel in keys else 0)
+            # Anything unknown reads as "mix", which is what Source makes of
+            # it, never as whatever happens to be first in the list.
+            self.channel.SetSelection(keys.index(channel if channel in keys
+                                                 else "mix"))
             self.gain.SetValue(int(round(float(entry.get("gain_db", 0.0) or 0))))
             try:
                 self.delay.SetValue(int(float(entry.get("delay_ms", 0) or 0)))
@@ -5120,7 +5121,8 @@ class SourcesDialog(wx.Dialog):
         self.entries.append({"name": "Source %d" % (len(self.entries) + 1),
                              "kind": sources.Source.DEVICE,
                              "device_name": "", "device_hostapi": "",
-                             "program": "", "gain_db": 0.0, "channel": "mix",
+                             "program": "", "gain_db": 0.0,
+                             "channel": C.DEFAULT_SOURCE_CHANNEL,
                              "delay_ms": 0.0,
                              "on_air": True, "monitor": False})
         self._refresh(len(self.entries) - 1)

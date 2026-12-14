@@ -966,12 +966,20 @@ class MicInput:
         if status:
             self.overruns += 1
         block = np.asarray(indata, dtype=np.float32)
+        stereo = None
         if block.ndim == 2:
             if block.shape[1] >= 2:
                 # Which half of a stereo input the voice is actually on.
                 # Both sides are averaged rather than summed, so choosing
                 # both never makes a centred voice 6 dB louder than a side.
-                if self.channel == "left":
+                if self.channel == "stereo":
+                    # A source's choice, never the microphone's: the two
+                    # sides go through as they arrived. Timaev_music,
+                    # 13 December 2026: a DJ program on a virtual cable
+                    # arrived here in mono and in TeamTalk in stereo.
+                    stereo = block[:, :CHANNELS] * self.gain
+                    block = stereo
+                elif self.channel == "left":
                     block = block[:, 0]
                 elif self.channel == "right":
                     block = block[:, 1]
@@ -979,7 +987,8 @@ class MicInput:
                     block = self._mix_down(block[:, :2])
             else:
                 block = block[:, 0]
-        block = block * self.gain
+        if stereo is None:
+            block = block * self.gain
         peak = float(np.abs(block).max()) if frames else 0.0
         self.peak = peak
         self.blocks_seen += 1
@@ -989,7 +998,8 @@ class MicInput:
             return
         # One channel up the middle of both. Written into the rings under the
         # lock; each reader drains its own from its own callback.
-        stereo = np.repeat(block[:, None], CHANNELS, axis=1)
+        if stereo is None:
+            stereo = np.repeat(block[:, None], CHANNELS, axis=1)
         # Resampled OUTSIDE the lock. soxr allocates, and the output callback
         # takes this same lock to read the monitor, so holding it across the
         # resample couples two real time threads: a hitch on the microphone

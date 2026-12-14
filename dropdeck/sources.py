@@ -79,7 +79,7 @@ class Source:
         else:
             self.input = MicInput(duck_bus=None, samplerate=rate,
                                   gain_db=gain_db, monitor=bool(monitor))
-            self.input.channel = (channel if channel in ("mix", "left", "right")
+            self.input.channel = (channel if channel in C.SOURCE_CHANNEL_KEYS
                                   else "mix")
             # A plain average, always. See MicInput.pick_louder.
             self.input.pick_louder = False
@@ -169,7 +169,7 @@ class Source:
     @channel.setter
     def channel(self, value):
         if hasattr(self.input, "channel"):
-            self.input.channel = (value if value in ("mix", "left", "right")
+            self.input.channel = (value if value in C.SOURCE_CHANNEL_KEYS
                                   else "mix")
 
     @property

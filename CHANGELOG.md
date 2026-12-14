@@ -1,5 +1,29 @@
 # Changelog
 
+## 4.0.2 for Windows, 13 December 2026
+
+### A sound card or cable source can stay in stereo
+
+- **Music through a virtual cable arrives in stereo.** A source that takes a
+  sound card or a cable was always folded down to mono, whichever of its
+  three channel choices you picked, so a DJ program sent in through a cable
+  went out with left and right on top of each other. Which channel now has
+  **Stereo, as it arrives**, which keeps the two sides apart on air, in
+  recordings, in the send and in what you hear yourself. Measured through a
+  real cable with one tone on each side: each arrives on its own side at full
+  level, and nothing of it on the other.
+- **A source you add starts on stereo.**
+- **A source you already have is left as it was**, on Both, mixed together to
+  mono, because a microphone on one input of an interface would otherwise move
+  to one side. To change it: press Alt+Shift+S for Audio sources, arrow to the
+  source, Tab to Which channel and choose Stereo, as it arrives.
+- **Both, mixed together** is now called **Both, mixed together to mono**, so
+  the list says which choices are mono. It does what it did.
+- A source that takes one program was already in stereo and is unchanged, and
+  so is the microphone.
+
+Thank you to Timaev_music for the report.
+
 ## 4.0.1 for Mac, 2 December 2026
 
 **The Mac catches up with Windows 4.0.0 and 4.0.1 in one release, and it
