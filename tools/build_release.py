@@ -29,6 +29,11 @@ from dropdeck import constants as C
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# The shared signing tool, a sibling folder and not part of this repo. Without
+# it there is no signed build, and an unsigned one does not ship.
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "TG Studios Release"))
+import codesign  # noqa: E402
+
 # Everything is built OUTSIDE Dropbox and only the finished artefacts are
 # copied back. The docstring above always said to, but --distpath still pointed
 # into the repo, and PyInstaller's --clean died on
@@ -98,7 +103,7 @@ def make_installer():
     # the wrong thing under the right version number.
     shutil.rmtree(INSTALLER_OUT, ignore_errors=True)
     os.makedirs(INSTALLER_OUT, exist_ok=True)
-    run([iscc,
+    run([iscc, *codesign.inno_flags(),
          "/DAppVersion=%s" % C.APP_VERSION,
          "/DSourceDir=%s" % BUNDLE,
          "/DOutputDir=%s" % INSTALLER_OUT,
@@ -110,6 +115,7 @@ def make_installer():
         raise SystemExit(
             "Inno Setup did not produce %s. Found: %s"
             % (expected, os.listdir(INSTALLER_OUT)))
+    codesign.check([path], need_ours=[path])
     return path
 
 
@@ -261,6 +267,8 @@ def main():
     strip_unused()
     print("Copying the demo pack and the guide")
     copy_payload()
+    print("Signing the program")
+    codesign.sign([BUNDLE])
     print("Zipping")
     path = make_zip()
     print("Inno Setup")

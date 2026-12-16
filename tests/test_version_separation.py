@@ -111,7 +111,10 @@ check("the shipped version accepts it",
 # 4.0.2 is built, 13 December 2026: installer 86.3 MB and zip 116.1 MB, and
 # the FROZEN build's selftest reports 4.0.2 with the update channel live,
 # the same one private desktop problem, screen capture.
-newest_build = "4.0.2"
+# 4.0.3 is built, 15 December 2026, the first signed one: installer 86.6 MB
+# and zip 117.3 MB, and the FROZEN build's selftest reports 4.0.3 with the
+# update channel live, the same one private desktop problem, screen capture.
+newest_build = "4.0.3"
 
 check("and the Windows app is not ahead of the newest Windows build",
       not appupdate.parse_version(C.APP_VERSION)

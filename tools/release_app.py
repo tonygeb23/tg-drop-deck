@@ -28,6 +28,9 @@ sys.path.insert(0, HERE)
 from dropdeck import constants as C           # noqa: E402
 from dropdeck import appupdate                # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "TG Studios Release"))
+import codesign                               # noqa: E402
+
 PRIVATE_KEY_PATH = os.path.join(
     os.path.expanduser("~"), ".tgstudios", "update-private-key.pem")
 
@@ -43,6 +46,9 @@ MANIFEST_NAME = "drop-deck-app.json"
 # What the release adds, shown in the update prompt. Keep it to a couple of
 # lines: it is read aloud as part of a dialog.
 NOTES = {
+    "4.0.3": ("This version is digitally signed, so Windows can check that it came "
+              "from me and that nobody has changed it. The name on the signature "
+              "is Anthony Gebhard. Nothing else is different."),
     "4.0.2": ('This one fixes stereo. A source that takes a sound card or a virtual cable was always mixed to mono, so music from a DJ program arrived with left and right on top of each other. Audio sources, Which channel now has Stereo, as it arrives. A new source starts on it. A source you already have stays on mono until you change it there, with Alt+Shift+S.'),
     "4.0.1": ('This one fixes crackly sound on a video stream with a game on screen. When the computer is busy, Drop Deck now sends fewer pictures for a moment instead of losing any sound, and if the stream falls behind it says whether the computer or the connection is the cause.'),
     "4.0.0": ('A major release. On air sound, which is new, evens out the music your listeners get, and it is off on a board you already have until you turn it on in Preferences, On air sound. Put the microphone on air is now Send my microphone, on the Microphone page, and Delete on the track on air takes two presses. Your board and settings are kept.'),
@@ -261,6 +267,7 @@ def require_notes():
 def stage():
     require_notes()
     path = installer_path()
+    codesign.check([path], need_ours=[path])
     blob = open(path, "rb").read()
     digest = hashlib.sha256(blob).hexdigest()
 

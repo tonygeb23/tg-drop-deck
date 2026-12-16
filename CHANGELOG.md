@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.0.3 for Windows, 15 December 2026
+
+### Signed
+
+- **This version is digitally signed**, so Windows can check that it came from
+  me and that nobody has changed it. The name on the signature is Anthony
+  Gebhard. Nothing else is different.
+
 ## 4.0.2 for Windows, 13 December 2026
 
 ### A sound card or cable source can stay in stereo

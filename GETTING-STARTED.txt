@@ -9,8 +9,9 @@ Double-click "TG Drop Deck.exe". Nothing to install.
 Keep the "demo" folder next to the executable. That is where the forty
 sounds that come with the app live, and the app looks for it there.
 
-Windows may say "Windows protected your PC" the first time, because the
-program is not code signed. Choose "More info", then "Run anyway".
+The program is digitally signed by Anthony Gebhard. Windows may still say
+"Windows protected your PC" while a new version is getting known. If it
+does, choose "More info", then "Run anyway".
 
 
 THE FIRST THING TO KNOW

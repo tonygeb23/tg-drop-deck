@@ -33,6 +33,10 @@
 #endif
 
 [Setup]
+#ifdef Sign
+; Signs the uninstaller and the finished Setup (TG Studios Release\codesign.py).
+SignTool=tgsign
+#endif
 AppId={{3D7B9E42-8C15-4A6F-B03E-1F5A72C8D904}
 AppName={#AppName}
 AppVersion={#AppVersion}
