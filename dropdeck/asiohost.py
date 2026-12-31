@@ -124,18 +124,30 @@ def label(driver, pair, way):
 
 
 def devices(way):
-    """What a picker shows, in the shape of mixer.output_devices. A driver
-    known to have nothing this way is left out."""
+    """What a picker shows, in the shape of mixer.output_devices.
+
+    Only a driver that has answered here, in Quicker sound. Every one ever
+    installed was four lines on Tony's computer, three of them for interfaces
+    that were not plugged in.
+    """
     found = []
     for driver in drivers():
         have = known.get(driver)
-        count = min(MOST_CHANNELS, int(have[way])) if have else 2
+        count = min(MOST_CHANNELS, int(have[way])) if have else 0
         for pair in range((count + 1) // 2):
             found.append({"index": index_for(driver, pair),
                           "name": label(driver, pair, way),
                           "hostapi": HOSTAPI, "channels": 2,
                           "samplerate": 48000})
     return found
+
+
+def listed(dev, shape="%s, %s"):
+    """A device in a list: its name and the way in. A driver called
+    "Focusrite USB ASIO" has already said the second."""
+    if dev["hostapi"] == HOSTAPI and "asio" in dev["name"].lower():
+        return dev["name"]
+    return shape % (dev["name"], dev["hostapi"])
 
 
 def describe(index, way="out"):

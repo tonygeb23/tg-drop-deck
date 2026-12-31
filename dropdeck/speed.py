@@ -203,6 +203,11 @@ def output(index, samplerate, callback, channels=2):
     if card is None:
         return None, "that way into the card has no quicker one"
     name, nth = card
+    if routing.is_cable(name):
+        # Nobody listens to a cable, so there is nothing to gain, and a small
+        # step broke up on Tony's (31 December 2026): what is at the far end
+        # is a call or a show.
+        return None, ""
     why = ""
     own = _settings()["own"].get(name)
     if choice() == QUICKEST and own and may_own(name):
@@ -372,7 +377,7 @@ def try_windows(index, samplerate, seconds=1.5, stop=None):
         return found
     name, nth = card
 
-    if stopped():
+    if stopped() or routing.is_cable(name):
         return found
     way = Way(QUICK, "Quick, still shared with everything", card=name)
     try:

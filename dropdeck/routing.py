@@ -172,6 +172,14 @@ _SAME_NAME_CARDS = ("virtual audio cable",)
 _LOOPBACK_INPUT = r"(loopback|stereo mix|what u hear|wave out mix)\b"
 
 
+def is_cable(name):
+    """Whether a playback device is a virtual cable, going by its name."""
+    import re
+    endpoint, card = _split(name or "")
+    return (any(re.match(plays, endpoint.lower()) for plays, _r in _CABLES)
+            or any(each in card.lower() for each in _SAME_NAME_CARDS))
+
+
 def loops_back(sent_to, heard_from):
     """Would recording ``heard_from`` pick up what is sent into ``sent_to``.
 

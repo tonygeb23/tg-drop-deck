@@ -228,7 +228,9 @@ def main(argv):
             if not quiet or verdict != "passed":
                 lines = text.rstrip().splitlines()
                 show = lines if verdict != "passed" else lines[-3:]
-                for line in show[-80:]:
+                # A failure above the last eighty lines still has to be seen.
+                cut = [line for line in show[:-80] if "FAIL" in line]
+                for line in cut + show[-80:]:
                     print("    " + line)
             sys.stdout.flush()
     finally:

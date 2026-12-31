@@ -906,7 +906,7 @@ class SettingsDialog(wx.Dialog):
 
         self._label(panel, sizer, "&Output device")
         self.choices = ["System default"] + [
-            f"{d['name']}, {d['hostapi']}" for d in self.devices]
+            asiohost.listed(d) for d in self.devices]
         self.device = wx.Choice(panel, choices=self.choices)
         self.device.SetName("Output device")
         self.device.SetSelection(self._current_selection())
@@ -1222,7 +1222,7 @@ class SettingsDialog(wx.Dialog):
 
         self._label(panel, sizer, "&Microphone")
         self.mic_choices = ["System default"] + [
-            "%s - %s" % (d["name"], d["hostapi"]) for d in self.mic_devices]
+            asiohost.listed(d, "%s - %s") for d in self.mic_devices]
         self.mic_device = wx.Choice(panel, choices=self.mic_choices)
         self.mic_device.SetName("Microphone")
         self.mic_device.SetSelection(self._mic_selection())
@@ -1271,7 +1271,7 @@ class SettingsDialog(wx.Dialog):
         # own, the whole show. The box below keeps its words and its H.
         self._label(panel, sizer, "What I listen &on")
         self.monitor_choices = ["Same as the soundboard"] + [
-            "%s - %s" % (d["name"], d["hostapi"]) for d in self.devices]
+            asiohost.listed(d, "%s - %s") for d in self.devices]
         self.mic_output = wx.Choice(panel, choices=self.monitor_choices)
         # The same words as the label in front of it, which is what a
         # screen reader actually reads. Two names for one control is
@@ -4895,7 +4895,7 @@ class SourcesDialog(wx.Dialog):
         self.device = field(
             "&Device",
             lambda: wx.Choice(self, choices=["Nothing chosen"] + [
-                "%s - %s" % (d["name"], d["hostapi"]) for d in self.devices]),
+                asiohost.listed(d, "%s - %s") for d in self.devices]),
             "Device")
         self.device.Bind(wx.EVT_CHOICE, self._on_edit)
 
@@ -7048,7 +7048,7 @@ class SendDialog(wx.Dialog):
 
     # ------------------------------------------------------------- choices --
     def _device_labels(self):
-        return ["%s (%s)" % (d["name"], d["hostapi"]) for d in self.devices]
+        return [asiohost.listed(d, "%s (%s)") for d in self.devices]
 
     def _device_index(self):
         """The saved device, by name, or the first cable-looking thing.

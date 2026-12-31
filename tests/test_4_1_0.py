@@ -70,6 +70,11 @@ speed.default_card = lambda: ""
 check("and not when Windows will not say which is its own",
       not speed.may_own("Speakers (Scarlett)"))
 speed.default_card = real_default
+from dropdeck import routing  # noqa: E402
+check("a virtual cable is always played the ordinary way",
+      routing.is_cable("CABLE Input (VB-Audio Virtual Cable)")
+      and routing.is_cable("Line 1 (Virtual Audio Cable)")
+      and not routing.is_cable("Speakers (Realtek(R) Audio)"))
 
 print("\nThe card's own numbers")
 sound = np.array([[0.5, -0.5], [1.5, -1.5], [0.0, 1.0]], dtype=np.float32)
@@ -236,6 +241,14 @@ names = [d["name"] for d in mixer.output_devices()
          if d["hostapi"] == "ASIO"]
 check("its pairs are in the output list, and a driver with none is not",
       names == ["Desk ASIO", "Desk ASIO, outputs 3 and 4"], names)
+asiohost.drivers = lambda: ["Desk ASIO", "Never Plugged In", "Other ASIO"]
+check("nor one that has never answered on this computer",
+      not any("Never" in d["name"] for d in mixer.output_devices()
+              + micinput.input_devices()))
+asiohost.drivers = lambda: ["Desk ASIO", "Other ASIO"]
+check("a list never says ASIO twice", asiohost.listed(
+    {"name": "Desk ASIO", "hostapi": "ASIO"}) == "Desk ASIO"
+    and asiohost.listed({"name": "Desk", "hostapi": "ASIO"}) == "Desk, ASIO")
 index = asiohost.index_for("Desk ASIO")
 check("a board remembers it by name",
       mixer.resolve_device(mixer.device_spec(index)) == index)

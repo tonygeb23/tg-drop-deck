@@ -461,6 +461,8 @@ def _is_a_file_name(text):
 
 def _input_name(device):
     """A microphone's name alone, without the way Windows reaches it."""
+    if asiohost.is_asio(device):
+        return describe_input(device)
     try:
         import sounddevice as _sd
         return _sd.query_devices(device)["name"]
@@ -10024,7 +10026,9 @@ class DropDeckFrame(wx.Frame):
             "Free, and built keyboard-first for screen reader users.\n\n"
             "The forty sounds and beds in the demo pack were generated with "
             "ElevenLabs AI. Nothing in it is recorded or sampled from a "
-            "commercial sound library.")
+            "commercial sound library.\n\n"
+            "ASIO is a trademark and software of Steinberg Media "
+            "Technologies GmbH.")
         info.SetCopyright("(C) 2026 Tony Gebhard. MIT licensed.")
         info.SetWebSite("https://tgstudios.app/drop-deck/")
         AboutBox(info, self)
