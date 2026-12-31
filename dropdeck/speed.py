@@ -39,6 +39,7 @@ from . import constants as C
 
 ORDINARY, QUICK, QUICKEST = "ordinary", "quick", "quickest"
 CHOICES = (ORDINARY, QUICK, QUICKEST)
+ALONE = fastaudio.EXCLUSIVE
 WASAPI = "Windows WASAPI"
 
 #: What is tried when a card is taken for this app alone, in milliseconds.
@@ -52,29 +53,44 @@ def _fresh():
     return {"choice": ORDINARY, "asio_block": 128, "own": {}, "asio": {}}
 
 
+def _read(kept):
+    """The kept entry, each part believed only if it makes sense."""
+    state = _fresh()
+    if not isinstance(kept, dict):
+        return state
+    if kept.get("choice") in CHOICES:
+        state["choice"] = kept["choice"]
+    if "asio_block" in kept and kept["asio_block"] in asiohost.BLOCKS:
+        state["asio_block"] = kept["asio_block"]
+    for name, ms in _pairs(kept.get("own")):
+        if ms in OWN_STEPS_MS:
+            state["own"][name] = int(ms)
+    for name, has in _pairs(kept.get("asio")):
+        try:
+            state["asio"][name] = {"in": int(has.get("in") or 0),
+                                   "out": int(has.get("out") or 0)}
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return state
+
+
+def _pairs(kept):
+    return [(str(name), value) for name, value in kept.items()] \
+        if isinstance(kept, dict) else []
+
+
 def _settings():
-    """This computer's choices, read once. Never raises."""
+    """This computer's choices, read once. Never raises: the first sound
+    card is opened by asking this."""
     global _state
     if _state is None:
-        _state = _fresh()
         from . import board
-        whole = board.machine_state()
-        kept = whole.get("speed")
-        if isinstance(kept, dict):
-            if kept.get("choice") in CHOICES:
-                _state["choice"] = kept["choice"]
-            if kept.get("asio_block") in asiohost.BLOCKS:
-                _state["asio_block"] = kept["asio_block"]
-            if isinstance(kept.get("own"), dict):
-                _state["own"] = {
-                    str(name): int(ms) for name, ms in kept["own"].items()
-                    if ms in OWN_STEPS_MS}
-            if isinstance(kept.get("asio"), dict):
-                _state["asio"] = {
-                    str(name): {"in": int(has.get("in") or 0),
-                                "out": int(has.get("out") or 0)}
-                    for name, has in kept["asio"].items()
-                    if isinstance(has, dict)}
+        try:
+            whole = board.machine_state()
+            state = _read(whole.get("speed"))
+        except Exception:
+            whole, state = {}, _fresh()
+        _state = state
         # Written before an ASIO driver is touched and taken away after, so
         # finding it here means the last run never came back from one.
         stuck = whole.get("asio_opening")
@@ -107,19 +123,25 @@ def _guard(opening):
     board.save_machine_state(whole)
 
 
-def save(**changes):
-    """Change some of it and write it down. True when it landed."""
+def save(write=True, **changes):
+    """Change some of it and write it down. True when it landed.
+
+    ``write`` False is a way on trial: in force now, and gone if the app is
+    closed, ended or falls over before somebody has said to keep it.
+    """
     state = _settings()
     state.update(changes)
     asiohost.block = state["asio_block"]
     if "asio" in changes:
         asiohost.known.clear()
         asiohost.known.update(state["asio"])
+    asiohost.refusal = ""
+    if not write:
+        return True
     from . import board
     whole = board.machine_state()
     whole["speed"] = dict(state)
     whole.pop("asio_opening", None)
-    asiohost.refusal = ""
     return board.save_machine_state(whole)
 
 

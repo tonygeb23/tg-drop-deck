@@ -5341,6 +5341,11 @@ class DropDeckFrame(wx.Frame):
         save only the background pass asked for, which fails in silence:
         see `_keep_measurements`.
         """
+        if getattr(self, "_trial", None) is not None:
+            # A sound card on trial is in the board, and nobody has said to
+            # keep it. In a moment, then. See _use_way.
+            self._save_timer.Start(2000, oneShot=True)
+            return None
         if path is None and self.board.changed_on_disk():
             return self._changed_elsewhere(quiet=quiet)
         try:
@@ -9653,6 +9658,12 @@ class DropDeckFrame(wx.Frame):
             # Re-routing stops everything and clears every decode cache, because
             # cached audio was resampled for the old device's rate. Warm it again
             # rather than making the next key press pay for it.
+            if self.player.playing:
+                # Its song has just been stopped with everything else. Left
+                # alone it went on saying it was playing, over silence.
+                self.stop_playlist(quiet=True)
+                heard.append("The running order stopped, because the sound "
+                             "card changed")
             self.mixer.set_bank_devices(self._resolve_bank_devices())
             # AFTER the mixers have actually moved. Asking before meant
             # handing the microphone the old primary's rate, which is the one
@@ -9714,6 +9725,10 @@ class DropDeckFrame(wx.Frame):
                     "stops that, then try again")
         if self._mic_open():
             return "Turn the microphone off first, with Ctrl+M"
+        if self.mixer.playing_slots():
+            # The running order as well, whose decks are slots too. Taking
+            # the cards from under it left it silent and saying it played.
+            return "Something is playing. Stop it, then try this again"
         return ""
 
     def _on_quicker_sound(self, _event=None):
@@ -9755,23 +9770,67 @@ class DropDeckFrame(wx.Frame):
             self._use_way(way, with_mic)
 
     def _open_cards_again(self):
-        """Every card, and the sources, after the test or a change of way."""
-        self.mixer.set_bank_devices(self._resolve_bank_devices())
+        """Every card, and the sources, after the test or a change of way.
+        What there is to say about it, as sentences."""
+        if self._closing.is_set():
+            return []
+        self.mixer.wake(self._resolve_bank_devices(),
+                        self._resolve_monitor_device())
         self._follow_output_rate()
         self.warm_cache()
         self.start_sources(quiet=True)
         self._update_status()
         return list(self.mixer.problems) + self.mixer.take_notices()
 
+    def _end_trial(self):
+        """A way nobody has said to keep, taken out of the board and out of
+        this computer's settings. Closing during a trial comes here too."""
+        trial, self._trial = getattr(self, "_trial", None), None
+        if trial is None:
+            return
+        settings, fields = trial
+        speed.save(write=False, **settings)
+        for field, value in fields.items():
+            setattr(self.board, field, value)
+        if self.board.dirty:
+            self._save_timer.Start(2000, oneShot=True)
+
+    def _took(self, way):
+        """Is the soundboard really playing the way that was chosen."""
+        primary = self.mixer.primary
+        if primary.stream is None:
+            return False
+        if way.driver:
+            return asiohost.is_asio(primary.device)
+        if way.key == speed.QUICKEST:
+            return getattr(primary.stream, "mode", None) == speed.ALONE
+        return way.key == speed.ORDINARY or primary.quick
+
     def _use_way(self, way, with_mic):
-        """Put one tested way into use, on trial if it could mean silence."""
+        """Put one tested way into use, on trial if it could mean silence.
+
+        Nothing is written, to the board or to this computer's settings,
+        until it is kept: the save timer is stopped and `_trial` is how
+        everything goes back, whichever way this ends.
+        """
         board = self.board
-        fields = ("device_name", "device_hostapi", "mic_device_name",
-                  "mic_device_hostapi")
-        before = speed.settings(), [getattr(board, f) for f in fields]
+        self._save_timer.Stop()
+        self._trial = speed.settings(), {
+            field: getattr(board, field) for field in (
+                "device_name", "device_hostapi", "mic_device_name",
+                "mic_device_hostapi")}
+        try:
+            return self._try_way(way, with_mic)
+        finally:
+            if self._trial is not None:
+                self._end_trial()
+                self._open_cards_again()
+
+    def _try_way(self, way, with_mic):
+        board = self.board
         if way.driver:
             # Quick as well, so that the monitor and the send hold less.
-            speed.save(asio_block=way.block, choice=(
+            speed.save(write=False, asio_block=way.block, choice=(
                 speed.QUICK if speed.choice() == speed.ORDINARY
                 else speed.choice()))
             board.device_name = way.driver
@@ -9783,20 +9842,25 @@ class DropDeckFrame(wx.Frame):
             own = speed.settings()["own"]
             if way.key == speed.QUICKEST:
                 own[way.card] = way.step
-            speed.save(choice=way.key, own=own)
+            speed.save(write=False, choice=way.key, own=own)
             if board.device_hostapi == asiohost.HOSTAPI:
                 # The rows timed Windows' own card, so that is what a Windows
                 # way means here.
                 board.device_name = board.device_hostapi = None
+        # Another bank's card not opening is said and changes nothing here.
         trouble = self._open_cards_again()
         what = way.name
-        kept = not trouble
+        kept = self._took(way)
         if kept and (way.driver or way.key == speed.QUICKEST):
             self.mixer.play_cue()
-            with StillThereDialog(self, what) as dialog:
+            with StillThereDialog(self, ".\n".join([what] + trouble)) \
+                    as dialog:
                 kept = dialog.ShowModal() == wx.ID_OK
             self._window_came_back()
-        if kept:
+            trouble = []
+        if kept and self._trial is not None:
+            self._trial = None
+            speed.save()
             self._touch()
             said = ("%s. A key takes about %d milliseconds to be heard"
                     % (what, round(self.mixer.primary.delay * 1000)))
@@ -9806,11 +9870,9 @@ class DropDeckFrame(wx.Frame):
                          "Microphone page, so your own voice comes back at "
                          "that card's speed"
                          % describe_device(self.mixer.monitor_mixer.device))
-            self.announce(said)
+            self.announce(". ".join([said] + trouble))
             return True
-        speed.save(**before[0])
-        for field, value in zip(fields, before[1]):
-            setattr(board, field, value)
+        self._end_trial()
         self._open_cards_again()
         self.announce(". ".join(trouble + ["Put back the way it was"]))
         return False
@@ -10063,11 +10125,34 @@ class DropDeckFrame(wx.Frame):
         self._next_mend = clock + 2.0
         try:
             for mixer in self.mixer.mend():
-                self.announce(
-                    "Your sound card stopped and has been opened again"
-                    if mixer.stream is not None else
-                    "Your sound card stopped and would not open again. "
-                    "Preferences, Output chooses another", interrupt=False)
+                if mixer.stream is None and not self.mixer.is_running:
+                    # Windows may have changed its speed, or it has gone.
+                    # Everything from the beginning, which finds either out.
+                    self.mixer.wake(self._resolve_bank_devices(),
+                                    self._resolve_monitor_device())
+                    self._follow_output_rate()
+                    said = ". ".join(
+                        ["Your sound card stopped and has been opened again"
+                         if self.mixer.is_running else
+                         "Your sound card stopped and would not open again"]
+                        + list(self.mixer.problems)
+                        + self.mixer.take_notices())
+                elif mixer.stream is None:
+                    said = ("A sound card stopped and would not open again. "
+                            "Preferences, Output chooses another")
+                else:
+                    said = "Your sound card stopped and has been opened again"
+                self.announce(said, interrupt=False)
+            inputs = [self.mic] + [getattr(source, "input", None)
+                                   for source in self.sources]
+            for one in inputs:
+                if isinstance(one, MicInput) and one.mend():
+                    self.announce(
+                        "%s stopped and %s"
+                        % ("Your microphone" if one is self.mic
+                           else "An audio source",
+                           "has been opened again" if one.is_open
+                           else "would not open again"), interrupt=False)
         except Exception:
             errorlog.record_current()
 
@@ -10237,6 +10322,7 @@ class DropDeckFrame(wx.Frame):
         # recording is somebody's show and an unfinished one may not open.
         if self.recording():
             self.stop_recording(quiet=True)
+        self._end_trial()
         try:
             self._save_for_close()
         except Exception as exc:

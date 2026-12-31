@@ -26,6 +26,11 @@
 - Where is everything going, Ctrl+Shift+W, says about how long a key takes to
   be heard.
 
+### Fixed
+
+- Changing a sound card in Preferences while the running order was playing
+  left it silent and still saying it was playing. It stops now, and says so.
+
 ASIO is a trademark and software of Steinberg Media Technologies GmbH.
 
 Thank you to Kevin Reeves for asking.

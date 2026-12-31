@@ -78,12 +78,30 @@ def drivers():
                 try:
                     with winreg.OpenKey(key, name) as entry:
                         if winreg.QueryValueEx(entry, "CLSID")[0]:
-                            found.append(name)
+                            found.append(_described(winreg, entry) or name)
                 except OSError:
                     continue
-        return sorted(found, key=str.lower)
+        return sorted(set(found), key=str.lower)
     except Exception:
         return []
+
+
+def _described(winreg, entry):
+    """The name Steinberg's own code shows for a driver, which need not be
+    the name it is registered under."""
+    try:
+        said = winreg.QueryValueEx(entry, "Description")[0]
+        return said.strip() if isinstance(said, str) else ""
+    except OSError:
+        return ""
+
+
+def _is_it(listed_as, driver):
+    """PortAudio's name for a driver against ours. Steinberg's code cuts one
+    of 32 characters or more to 28 and three dots."""
+    return listed_as == driver or (
+        len(driver) > 31 and listed_as.endswith("...")
+        and driver.startswith(listed_as[:-3]))
 
 
 def is_asio(index):
@@ -119,6 +137,10 @@ def label(driver, pair, way):
     driver has been asked how many it has."""
     if not pair:
         return driver
+    have = known.get(driver)
+    if have and have.get(way) == pair * 2 + 1:
+        return "%s, %s %d" % (driver, "output" if way == "out" else "input",
+                              pair * 2 + 1)
     return "%s, %s %d and %d" % (driver, "outputs" if way == "out"
                                  else "inputs", pair * 2 + 1, pair * 2 + 2)
 
@@ -214,7 +236,7 @@ def _find(sd, driver, again=True):
     for at, api in enumerate(sd.query_hostapis()):
         if api["name"] == HOSTAPI:
             for index in api["devices"]:
-                if sd.query_devices(index)["name"] == driver:
+                if _is_it(sd.query_devices(index)["name"], driver):
                     return index
     if again and _hub is None:
         if guard is not None:
@@ -238,9 +260,11 @@ def look(sd=None):
             continue
         for index in api["devices"]:
             info = sd.query_devices(index)
-            found[info["name"]] = {"in": int(info["max_input_channels"]),
-                                   "out": int(info["max_output_channels"]),
-                                   "rate": int(info["default_samplerate"])}
+            name = next((ours for ours in drivers()
+                         if _is_it(info["name"], ours)), info["name"])
+            found[name] = {"in": int(info["max_input_channels"]),
+                           "out": int(info["max_output_channels"]),
+                           "rate": int(info["default_samplerate"])}
     return found
 
 
@@ -397,6 +421,16 @@ class Hub:
         self._ins = tuple(p for p in self._ins if p is not port)
         self._outs = tuple(p for p in self._outs if p is not port)
 
+    def take_from(self, dead):
+        """Everybody on a stream that stopped, moved to this one."""
+        for port in list(dead._ins) + list(dead._outs):
+            have = self.inputs if port.way == "in" else self.outputs
+            dead.remove(port)
+            if (dead.driver == self.driver and port.pair * 2 < have
+                    and port.samplerate == self.samplerate):
+                port.hub = self
+                self.add(port)
+
     @property
     def empty(self):
         return not self._ins and not self._outs
@@ -499,7 +533,9 @@ class Hub:
                     try:
                         port.callback(piece, frames, None, status)
                         room = outdata[:, at:at + 2]
-                        room += piece[:, :room.shape[1]]
+                        # The odd one on the end takes both sides.
+                        room += (piece if room.shape[1] == 2 else
+                                 piece.mean(axis=1, keepdims=True))
                     except Exception as exc:
                         self.error = str(exc)
         finally:
@@ -549,10 +585,13 @@ class Port:
         global _hub
         if self.driver is None:
             raise AsioError("that ASIO driver is no longer installed")
+        dead = None
         if _hub is not None and not _hub.active:
-            # Unplugged, or stopped by its own control panel.
-            _hub.close()
-            _hub = None
+            # Unplugged, or stopped by its own control panel. Whoever else
+            # was on it comes too, below: a microphone left behind said it
+            # was on and carried nothing.
+            dead, _hub = _hub, None
+            dead.close()
         if _hub is not None and _hub.driver != self.driver:
             raise AsioError("%s is already in use, and only one ASIO driver "
                             "can run at a time" % _hub.driver)
@@ -562,10 +601,15 @@ class Port:
                 guard(True)
             try:
                 made.open(self.samplerate)
+            except Exception:
+                _hub = dead          # still theirs, for the next try
+                raise
             finally:
                 if guard is not None:
                     guard(False)
             _hub = made
+            if dead is not None:
+                made.take_from(dead)
         have = _hub.inputs if self.way == "in" else _hub.outputs
         try:
             if self.pair * 2 >= have:

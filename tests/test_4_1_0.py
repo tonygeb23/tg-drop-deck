@@ -60,6 +60,17 @@ check("nonsense in the file is Ordinary, not a crash",
       speed.settings() == {"choice": "ordinary", "asio_block": 128,
                            "own": {}, "asio": {}})
 
+for damaged in ({}, [], {"choice": []}, {"own": {"X": [3]}},
+                {"asio": {"X": {"in": "two"}}}, {"asio_block": [1]}):
+    board.save_machine_state(dict(board.machine_state(), speed=damaged))
+    speed.forget()
+    try:
+        fine = speed.settings()["choice"] == "ordinary"
+    except Exception as exc:
+        fine = False
+        print(repr(exc))
+    check("  nor is %s" % damaged, fine)
+
 print("\nA card is only taken from Windows when it is not Windows' own")
 real_default = speed.default_card
 speed.default_card = lambda: "Speakers (Realtek(R) Audio)"
@@ -285,6 +296,14 @@ check("your voice goes out in the SAME pass it came in",
       np.allclose(heard[:, :2], 0.3, atol=1e-5), str(heard[0]))
 check("and only out of the pair you listen on",
       np.abs(heard[:, 2:]).max() == 0.0)
+stream.active = False
+check("a driver that stopped is opened again", len(group.mend()) == 1
+      and len(fake.streams) == 2)
+old, stream = stream, fake.streams[-1]
+for _ in range(8):
+    turn(0.1)
+check("and the microphone that was on it comes too, not left saying it is on",
+      np.allclose(turn(0.2)[:, :2], 0.2, atol=1e-5) and mic.stream.active)
 check("nothing is held back behind it", mic._monitor.available == 0)
 mic._monitor.write(np.full((600, 2), 0.9, dtype=np.float32))
 turn(0.3)
@@ -308,6 +327,24 @@ check("a failed ASIO microphone is never swapped for another",
 group.close()
 check("the driver is let go of when the last one is done",
       asiohost.hub() is None and not stream.active)
+
+print("\nWhat a driver is called")
+long = "A Very Long Interface Name ASIO Driver"
+check("a name Steinberg's code cut short is still that driver",
+      asiohost._is_it(long[:28] + "...", long)
+      and not asiohost._is_it(long[:28] + "...", "Another ASIO Driver"))
+check("an odd output on the end is called one output, not two",
+      asiohost.label("Odd", 1, "out") == "Odd, outputs 3 and 4"
+      and (asiohost.known.update({"Odd": {"in": 0, "out": 3}}) or
+           asiohost.label("Odd", 1, "out")) == "Odd, output 3")
+asiohost.known.pop("Odd")
+odd = asiohost.Hub("Odd")
+odd._outs = [types.SimpleNamespace(
+    pair=1, channels=2,
+    callback=lambda out, *_a: out.__setitem__((slice(None), 1), 0.5))]
+three = np.zeros((16, 3), dtype=np.float32)
+odd._out(three, 16, None, None)
+check("and it gets both sides", np.allclose(three[:, 2], 0.25))
 
 print("\nA driver that takes the app down does it once")
 board.save_machine_state(dict(board.machine_state(), asio_opening=True))
@@ -405,11 +442,19 @@ class Trial:
 
     def ShowModal(self):
         answers.append("asked")
+        frame.board.dirty = True
+        frame._autosave()
+        written.append((os.path.exists(frame.board.path) and "Desk ASIO" in
+                        open(frame.board.path, encoding="utf-8").read(),
+                        board.machine_state()["speed"]["choice"]))
         return trial_answer
 
 
+written = []
 ui.StillThereDialog = Trial
-frame._open_cards_again = lambda: opened.append(frame.board.device_name) or []
+trouble = ["Bank 2's card is not here"]
+frame._open_cards_again = lambda: list(trouble)
+frame._took = lambda way: True
 frame.mixer.play_cue = lambda *a: None
 frame.board.device_name, frame.board.device_hostapi = "Desk", "Windows WASAPI"
 speed.save(choice=speed.ORDINARY, own={})
@@ -419,8 +464,13 @@ check("not kept: the card, the microphone and the speed all go back",
       (frame.board.device_name, frame.board.mic_device_hostapi,
        speed.choice()) == ("Desk", None, "ordinary"),
       (frame.board.device_name, speed.choice()))
+check("and nothing on trial was written, even by the autosave",
+      written == [(False, "ordinary")], written)
 trial_answer = wx.ID_OK
+said.clear()
 frame._use_way(ways[3], True)
+check("another card's trouble is not a reason to go back",
+      speed.choice() == "quick")
 check("kept: the board plays and listens through the driver",
       frame.board.device_name == frame.board.mic_device_name == "Desk ASIO"
       and speed.settings()["asio_block"] == 128)
@@ -433,6 +483,21 @@ frame._use_way(ways[2], False)
 check("a card taken alone is remembered by its name",
       speed.settings()["own"] == {"Desk": 3} and len(answers) == 3)
 
+frame._trial = speed.settings(), {"device_name": "Before"}
+frame.board.device_name = "Being tried"
+frame._end_trial()
+check("closing in the middle of a trial puts it back",
+      frame.board.device_name == "Before" and frame._trial is None)
+del frame._took
+frame.mixer.primary.stream = None
+check("a card that did not open was not taken",
+      not frame._took(ways[0]) and not frame._took(ways[3]))
+
+frame.mixer.playing_slots = lambda: [80]
+said.clear()
+frame._on_quicker_sound()
+check("the test never cuts off something playing",
+      "Something is playing" in said[0], said)
 frame.sending = lambda: True
 said.clear()
 frame._on_quicker_sound()

@@ -172,3 +172,4 @@ with a free program. Use them for whatever you like.
 
 TG Drop Deck is free and MIT licensed.
 Source: https://github.com/tonygeb23/tg-drop-deck
+ASIO is a trademark and software of Steinberg Media Technologies GmbH.

@@ -106,6 +106,9 @@ class SpeedDialog(wx.Dialog):
             self.say("Still testing")
             return
         self.ways = []
+        # Before anything is hidden, and so that Enter afterwards uses the
+        # row rather than pressing Test again.
+        self.list.SetFocus()
         self.list.Set(["Testing, please wait"])
         self.list.SetSelection(0)
         self._follow()
@@ -165,7 +168,7 @@ class SpeedDialog(wx.Dialog):
         self._stop.set()
         thread, self._thread = self._thread, None
         if thread is not None:
-            thread.join(timeout=4.0)
+            thread.join(timeout=7.0)
 
     # ------------------------------------------------------------- answers --
     def _on_use(self, _event):

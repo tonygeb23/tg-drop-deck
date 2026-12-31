@@ -366,6 +366,9 @@ class _FastStream:
                        "say what step it is on")
                 ole32.CoTaskMemFree(now)
                 step = step_now.value
+                # Forgotten before it is let go of. If the next one will not
+                # open, the tidying up must not let go of it twice.
+                self._client = None
                 _release(client)
                 client = self._client = _activate(device, IID_IAudioClient3)
             _check(hr, "open with a small step")
@@ -420,9 +423,9 @@ class _FastStream:
                 _call(client, 4, HRESULT, [POINTER(ctypes.c_uint32)],
                       byref(size))
                 period = int(1e7 * size.value / self.samplerate + 0.5)
+                self._client = None
                 _release(client)
-                client = _activate(device, IID_IAudioClient)
-            self._client = client
+                client = self._client = _activate(device, IID_IAudioClient)
             _check(hr, "have the card to itself")
             self.shape = shape[0]
             self._card_channels = self.channels

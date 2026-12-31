@@ -1328,10 +1328,20 @@ class MixerGroup:
             self._short_waits()
         return done
 
+    def wake(self, bank_devices, monitor_device):
+        """Open the cards again after `rest`, as they were asked for.
+
+        The monitor as well as the banks: one that fell back to Windows'
+        default while something else had its card has to go home, or your own
+        voice stays wherever the default is.
+        """
+        self.monitor_device = monitor_device
+        self._monitor_fell_back = False
+        return self.set_bank_devices(bank_devices)
+
     def rest(self):
         """Let go of every card, for something that has to have them. The
-        mixers keep everything but the cards; `set_bank_devices` opens
-        them again."""
+        mixers keep everything but the cards; `wake` opens them again."""
         self.stop_all(at_once=True)
         for mixer in self._mixers.values():
             mixer.stop_stream()

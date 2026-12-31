@@ -883,6 +883,16 @@ class MicInput:
         self.openings += 1
         return True
 
+    def mend(self):
+        """Open a quick microphone that has died again. True if it had. Only
+        ever one somebody turned on, and the same one."""
+        stream = self.stream
+        if (stream is None or not speed.is_quick_stream(stream)
+                or stream.active):
+            return False
+        self.start()
+        return True
+
     def _keep_less(self, quick):
         """How much the monitor's ring keeps in hand. Only the monitor's:
         what goes on the air is in nobody's ears yet."""
