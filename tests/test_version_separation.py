@@ -115,7 +115,9 @@ check("the shipped version accepts it",
 # and zip 117.3 MB, and the FROZEN build's selftest reports 4.0.3 with the
 # update channel live, the same one private desktop problem, screen capture.
 # 4.1.0 is built, 31 December 2026, as a release candidate and nothing more:
-# not published, and wanting Tony's NVDA pass and a real ASIO interface.
+# not published, and wanting Tony's NVDA pass and a real ASIO interface. Installer
+# 86.7 MB and zip 117.4 MB, and the FROZEN build's selftest reports 4.1.0 with
+# the update channel live and an ASIO driver answering.
 newest_build = "4.1.0"
 
 check("and the Windows app is not ahead of the newest Windows build",
