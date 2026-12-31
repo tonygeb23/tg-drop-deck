@@ -71,8 +71,9 @@ of your own.
    The tabs are: 1 Sound Effects, 2 Dialog Drops, 3 Music Beds,
    4 Miscellaneous.
 
-3. Press Space on an empty slot. A file browser opens. Choose any WAV,
-   MP3, FLAC, OGG or AIFF file. It is now on that key.
+3. Press Space on an empty slot. A file browser opens. Choose a sound:
+   WAV, MP3, FLAC, OGG, M4A, WMA, Opus and most others play. It is now on
+   that key.
 
 4. Press F2 to give it a name you will recognise when you are live. This
    is the name the screen reader reads, and the name search finds.
@@ -110,6 +111,14 @@ Some things worth knowing while you build:
 
   - File then "Load the demo pack" brings the demo sounds back at any
     time. You cannot lose them.
+
+
+HEARING IT SOONER
+
+If sounds, or your own voice, reach your headphones late, choose File, then
+Quicker sound. It times every way this computer can play, ASIO drivers
+included, and lands on the quickest one that was clean. Press Enter to use
+it. If a new way turns out silent, do nothing: it goes back by itself.
 
 
 SENDING SOUND SOMEWHERE ELSE

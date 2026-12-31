@@ -243,6 +243,18 @@ def selftest():  # noqa: C901
     except Exception as exc:
         problems.append("secure streaming cannot work in this build, so "
                         "YouTube and Facebook would be refused: %r" % exc)
+    # The ASIO half of PortAudio is a second DLL that nothing imports, so a
+    # build can lose it and look perfect. Really asked, in a child process of
+    # this same build, which is how the app asks.
+    try:
+        from dropdeck import asiohost as _asio
+        _found, _why = _asio.probe()
+        if _why:
+            raise RuntimeError(_why)
+        notes.append("ASIO: working, %d installed, %d answered"
+                     % (len(_asio.drivers()), len(_found)))
+    except Exception as exc:
+        problems.append("ASIO cannot work in this build: %r" % exc)
     try:
         from dropdeck import overlay as _overlay
         if not _overlay.available():

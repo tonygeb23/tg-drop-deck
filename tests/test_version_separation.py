@@ -114,7 +114,9 @@ check("the shipped version accepts it",
 # 4.0.3 is built, 15 December 2026, the first signed one: installer 86.6 MB
 # and zip 117.3 MB, and the FROZEN build's selftest reports 4.0.3 with the
 # update channel live, the same one private desktop problem, screen capture.
-newest_build = "4.0.3"
+# 4.1.0 is built, 31 December 2026, as a release candidate and nothing more:
+# not published, and wanting Tony's NVDA pass and a real ASIO interface.
+newest_build = "4.1.0"
 
 check("and the Windows app is not ahead of the newest Windows build",
       not appupdate.parse_version(C.APP_VERSION)

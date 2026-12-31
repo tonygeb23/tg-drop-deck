@@ -140,6 +140,13 @@ rest, so a demonstration or a tutorial goes out the way any other program
 does. `Alt+Ctrl+Shift+S` mutes, solos, renames or removes any of them mid
 show, from a list you drive with the arrow keys.
 
+**As quick as the computer allows.** File, Quicker sound times every way this
+machine can play and puts you on the quickest that was clean: Windows' own
+smallest step with your screen reader still sharing the card, a second card
+to itself, or the ASIO driver that came with your interface, with your voice
+going in and coming out in one pass. Anything that could leave you in silence
+undoes itself unless you say to keep it.
+
 **Ducking.** Fire an effect or a drop and the beds drop about nine decibels
 and slide back up when it finishes. That is the thing radio does that makes a
 show sound produced rather than assembled.
@@ -198,10 +205,12 @@ instead, all of them or the files you name. It starts each one on a private
 desktop with speech silenced, so no window takes the foreground and nothing is
 read aloud.
 
-Fifty seven files, and they run with no sound card: the engine tests render
+Sixty one files, and they run with no sound card: the engine tests render
 the mixer by hand and check the samples, including that ducking really ducks
 by the amount it claims.
 
 ## Licence
 
 MIT. See `LICENSE`.
+
+ASIO is a trademark and software of Steinberg Media Technologies GmbH.

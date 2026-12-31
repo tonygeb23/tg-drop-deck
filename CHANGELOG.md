@@ -1,5 +1,35 @@
 # Changelog
 
+## 4.1.0 for Windows, not released yet
+
+### Quicker sound
+
+- **File, Quicker sound** times every way this computer can play and lands on
+  the quickest one that was clean. Enter uses it. There is a button for it in
+  Preferences, Output, which says how quick you are now. Nothing changes
+  until you choose: everybody stays on Ordinary.
+- **Quick** shares the sound card with everything else, your screen reader
+  included. Measured on one computer: what is going out on the air, heard
+  with Ctrl+Shift+H, went from 411 milliseconds to 132. Your own voice went
+  from about 110 to 73. A key to its sound went from 48 to 42.
+- **Quickest** gives one sound card to Drop Deck alone. It is never offered
+  on the card Windows itself plays through, because that would silence your
+  screen reader.
+- **ASIO drivers.** If your audio interface came with one, it is in the test,
+  and once it has answered, its outputs and inputs are in the lists in
+  Preferences a pair at a time. With its microphone inputs in use, your voice
+  goes in and comes out in a single pass.
+- **Nothing can leave you in silence.** After Quickest or ASIO you press K to
+  keep it. Do nothing for fifteen seconds and it goes back by itself.
+- The choice belongs to the computer, not the board, so a board you send
+  somebody does not change how their sound card works.
+- Where is everything going, Ctrl+Shift+W, says about how long a key takes to
+  be heard.
+
+ASIO is a trademark and software of Steinberg Media Technologies GmbH.
+
+Thank you to Kevin Reeves for asking.
+
 ## 4.0.3 for Windows, 15 December 2026
 
 ### Signed

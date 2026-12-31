@@ -98,6 +98,35 @@ And specific to this one:
   fixes every default when it starts, MME's included, so a Windows default
   changed mid session is not followed until restart, as before.
 
+- **Quicker sound is opt in, and Ordinary is the path above untouched.**
+  Kevin Reeves, 31 December 2026, 4.1.0. `speed.py` decides, `fastaudio.py`
+  is our own WASAPI stream (ctypes, IAudioClient3 where the card has a small
+  step), `asiohost.py` is a SECOND copy of sounddevice over the
+  `*-asio.dll` it already ships, so the one everything else uses never loads
+  a driver. Things measured that must not be undone:
+  - **A card that agrees is not a card that works.** Tony's Realtek accepted
+    256 frames to itself and then asked every 512, half speed, no error.
+    `prove()` times every quick stream before it is trusted.
+  - **One step in hand is not enough on every start**, so `spare` begins at
+    a quarter and grows each time the card runs dry, to the one whole step
+    PortAudio keeps.
+  - **soxr above LQ hands audio over in 19 ms lumps** whatever it is fed, and
+    the ring then holds a lump more. Your own voice uses LQ on Quick; a
+    source and Ordinary keep HQ. That alone was 17 ms of the presenter's
+    voice.
+  - **A virtual cable is always played the ordinary way**: nobody listens to
+    it and Quick broke up on it.
+  - **Exclusive is never offered on Windows' own default card**, because the
+    screen reader is on it, and `speed.best` never lands on it.
+  - **The microphone and the output on one ASIO driver are one callback**
+    (`asiohost.Hub`), so `_Ring._in_step` holds nothing back.
+  - A driver is loaded only inside `speed`'s guard: a run that never came
+    back from one leaves ASIO alone at the next start.
+  No ASIO interface was attached when this was written. ReaRoute, the only
+  driver that loaded, runs at the wrong pace with Reaper closed and is
+  refused. `tools/check_latency.py`, `check_voice_delay.py` and
+  `check_air_delay.py` measure real cards. `tests/test_4_1_0.py`.
+
 - **A source is read ONCE per callback, so mix minus is a SUBTRACTION.**
   `SourceGroup.read_air_minus` returns the air sum and the same sum less one
   member, off the single read everything else already does. Reading a source
@@ -1046,6 +1075,11 @@ dropdeck/
   micdiag.py     why the microphone is not working: keys, privacy, error codes
   errorlog.py    the faults a windowed build would otherwise lose, to errors.log
   loudness.py    BS.1770 loudness in numpy, and the matching trim
+  speed.py       how quick the sound is on this computer: the choice, the test
+  fastaudio.py   WASAPI by hand: the smallest shared step, or a card alone
+  asiohost.py    ASIO drivers, one shared stream, and the probe in a child
+  speeddialog.py the Quicker sound window, and the one that undoes itself
+  wincom.py      calling COM by its slot, shared with proccapture
   routing.py     which device is which, and the send's loop guard
 tools/
   run_private.py     every test file on a private desktop, speech silenced.
