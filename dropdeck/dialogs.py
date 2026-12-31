@@ -18,7 +18,9 @@ import wx
 import wx.lib.newevent
 
 from . import audiofile
+from . import asiohost
 from . import cabletest
+from . import speed
 from . import constants as C
 from . import endpoints
 from . import feedback
@@ -787,6 +789,19 @@ class SlotPropertiesDialog(wx.Dialog):
         }
 
 
+def speed_now(mixer):
+    """"Now Quick, about 17 milliseconds", for the card bank 1 plays on."""
+    primary = getattr(mixer, "primary", mixer)
+    ms = round(getattr(primary, "delay", 0.0) * 1000)
+    if asiohost.is_asio(getattr(primary, "device", None)):
+        word = "ASIO"
+    else:
+        word = (speed.choice() if getattr(primary, "quick", False)
+                else speed.ORDINARY).capitalize()
+    return ("Now %s, about %d milliseconds" % (word, ms) if ms
+            else "Now %s" % word)
+
+
 class SettingsDialog(wx.Dialog):
     """Everything you can set, on seven tabs.
 
@@ -897,6 +912,18 @@ class SettingsDialog(wx.Dialog):
         self.device.SetSelection(self._current_selection())
         sizer.Add(self.device, 0, wx.EXPAND | wx.ALL, 10)
 
+        # The button says how quick it is now, so one Tab answers that and
+        # says where to change it. It saves this window first, because the
+        # test is of the card that is really playing.
+        self.then_speed = False
+        self.speed = wx.Button(panel, label="&Quicker sound... %s"
+                               % speed_now(self.mixer))
+        self.speed.SetToolTip(
+            "Saves these settings, then times every way this computer can "
+            "play, ASIO drivers included, and lets you choose one.")
+        self.speed.Bind(wx.EVT_BUTTON, self._on_speed)
+        sizer.Add(self.speed, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+
         self._note(panel, sizer,
                    "Everything plays here, and only here, unless a bank below\n"
                    "is sent to an output of its own. To hear the show on a\n"
@@ -935,6 +962,10 @@ class SettingsDialog(wx.Dialog):
             self.bank_choices[bank] = choice
             grid.Add(choice, 1, wx.EXPAND)
         sizer.Add(grid, 0, wx.EXPAND | wx.ALL, 10)
+
+    def _on_speed(self, _event):
+        self.then_speed = True
+        self.EndModal(wx.ID_OK)
 
     def _build_sound_tab(self):
         panel, sizer = self._page("Sounds and beds")

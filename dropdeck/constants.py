@@ -878,6 +878,25 @@ WHERE YOUR AUDIO GOES
   The programme output wants a card nothing else is using. Sharing one means
   that card carries the show twice, and Drop Deck will say so.
 
+HEARING IT SOONER
+  File, Quicker sound times every way this computer can play and puts you on
+  the quickest one that was clean. Enter uses it. That is the whole job.
+  Ordinary is what everybody starts on, about 22 milliseconds and more.
+  Quick shares the card with everything else, your screen reader included.
+  It also holds back less of your own voice, of a second card, and of what
+  Ctrl+Shift+H plays you.
+  Quickest takes one card for Drop Deck alone. Nothing else on the computer
+  can use that card then, so it is never offered on the card Windows plays
+  through. It wants a second sound card.
+  ASIO is the driver that came with your audio interface, and is the
+  quickest way to hear your own voice. Leave Use its microphone inputs too
+  ticked, and what you say goes in and comes out in one pass. ASIO outputs
+  and inputs are also in the lists in Preferences, a pair at a time.
+  With the last two you are asked to press K to keep it. If you hear nothing,
+  do nothing: it goes back by itself in fifteen seconds.
+  This belongs to the computer, not the board. If it crackles, choose a
+  slower line.
+
 SAVING A RUNNING ORDER
   Playlist menu, Save the running order, writes it as an M3U playlist file.
   Open a running order loads one back in place of what is there.
@@ -1169,6 +1188,8 @@ FILE
                             the board from it on any computer, the Mac too.
                             Passwords, stream keys and your own folders are
                             left out
+  File, Quicker sound       Less delay between a key and its sound, and on
+                            your own voice. ASIO drivers are in here
   Ctrl+P                    Preferences: output, sounds and beds, playlist,
                             microphone, voice, on air sound, audio
                             streaming, video streaming, recording, speech

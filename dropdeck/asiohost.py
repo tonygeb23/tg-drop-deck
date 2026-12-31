@@ -236,14 +236,15 @@ PROBE_FLAG = "--asio-probe"
 TIMING_FLAG = "--asio-timing"
 
 
-def probe(timing=False, timeout=30.0):
+def probe(timing=False, timeout=30.0, stop=None):
     """`look`, in a process of its own. (drivers found, "") or ({}, why).
 
     A driver that hangs or crashes takes that process with it and not the
     show. With ``timing`` each driver is also opened at a few sizes and
     timed. What was learnt before a driver went wrong is kept, because the
     answer is written after every step. Blocks for as long as the drivers
-    take, so call it off the window's thread.
+    take, so call it off the window's thread. ``stop`` is an Event that ends
+    it early.
     """
     folder = tempfile.mkdtemp(prefix="dropdeck-asio-")
     answer = os.path.join(folder, "found.json")
@@ -255,16 +256,22 @@ def probe(timing=False, timeout=30.0):
             root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             command = [sys.executable, os.path.join(root, "main.py")]
         command += [PROBE_FLAG, answer] + ([TIMING_FLAG] if timing else [])
-        try:
-            done = subprocess.run(command, timeout=timeout,
-                                  creationflags=0x08000000,
-                                  stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
-            if done.returncode:
+        child = subprocess.Popen(command, creationflags=0x08000000,
+                                 stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        until = time.monotonic() + timeout
+        while child.poll() is None:
+            if time.monotonic() > until or (stop is not None
+                                            and stop.is_set()):
+                child.kill()
+                child.wait(5)
+                why = "a driver never answered"
+                break
+            time.sleep(0.05)
+        else:
+            if child.returncode:
                 why = "a driver stopped the check"
-        except subprocess.TimeoutExpired:
-            why = "a driver never answered"
         found = {}
         if os.path.exists(answer):
             with open(answer, encoding="utf-8") as handle:

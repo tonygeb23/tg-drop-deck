@@ -332,14 +332,17 @@ def _time(make, seconds):
         stream.close()
 
 
-def try_windows(index, samplerate, seconds=1.5, say=None):
+def try_windows(index, samplerate, seconds=1.5, stop=None):
     """Every Windows way into one card, each opened, timed and closed.
 
     Blocks for a few seconds, so it belongs on a thread with an apartment
-    (cabletest._Apartment). Nothing may be holding the card.
+    (cabletest._Apartment). Nothing may be holding the card. ``stop`` is an
+    Event that ends it early.
     """
-    say = say or (lambda _text: None)
     found = []
+
+    def stopped():
+        return stop is not None and stop.is_set()
 
     def ordinary(callback):
         stream = sd.OutputStream(device=index, samplerate=samplerate,
@@ -349,7 +352,6 @@ def try_windows(index, samplerate, seconds=1.5, say=None):
         stream.start()
         return stream
 
-    say("Trying the ordinary way")
     way = Way(ORDINARY, "Ordinary, shared with everything")
     try:
         way.ms, _missed = _time(ordinary, seconds)
@@ -365,7 +367,8 @@ def try_windows(index, samplerate, seconds=1.5, say=None):
         return found
     name, nth = card
 
-    say("Trying the quick way")
+    if stopped():
+        return found
     way = Way(QUICK, "Quick, still shared with everything", card=name)
     try:
         way.ms, missed = _time(
@@ -382,8 +385,9 @@ def try_windows(index, samplerate, seconds=1.5, say=None):
         way.why = ("Windows plays everything else through this card, your "
                    "screen reader too")
         return found
-    say("Trying the card to itself")
     for ms in OWN_STEPS_MS:
+        if stopped():
+            break
         try:
             way.ms, missed = _time(
                 lambda cb, ms=ms: _begin(
@@ -400,14 +404,12 @@ def try_windows(index, samplerate, seconds=1.5, say=None):
     return found
 
 
-def try_asio(say=None):
+def try_asio(stop=None):
     """Every ASIO driver that answers, timed in a process of its own.
     (ways, why there are none). Blocks, like try_windows."""
     if not asiohost.drivers():
         return [], ""
-    if say:
-        say("Asking the ASIO drivers")
-    found, why = asiohost.probe(timing=True)
+    found, why = asiohost.probe(timing=True, stop=stop)
     ways = []
     for driver, has in sorted(found.items(), key=lambda kv: kv[0].lower()):
         seen = set()

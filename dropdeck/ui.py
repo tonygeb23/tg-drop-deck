@@ -20,6 +20,7 @@ import wx
 import webbrowser
 
 from . import appicon
+from . import asiohost
 from . import constants as C
 from . import dsp
 from . import endpoints
@@ -37,6 +38,7 @@ from . import preflight
 from . import cuefile
 from . import cuesheet
 from . import routing
+from . import speed
 from . import screen
 from . import picturefeed
 from . import priority
@@ -59,10 +61,11 @@ from .dialogs import (ColoursDialog, CueSheetDialog, GoLiveDialog,
                       SendDialog,
                       SourceControlDialog, SourcesDialog, StreamHelpDialog,
                       StreamStatsDialog,
-                      TrackCrossfadeDialog, TrimDialog, ask_text,
+                      TrackCrossfadeDialog, TrimDialog, ask_text, speed_now,
                       audio_file_dialog, key_label, AppKey,
                       station_mic_words)
 from .engine import probe
+from .speeddialog import SpeedDialog, StillThereDialog
 from . import micdiag
 from . import micinput
 from .micinput import MicInput, describe_input, resolve_input
@@ -74,7 +77,7 @@ from .plids import (ID_PL_ROW_ADD, ID_PL_ROW_DOWN, ID_PL_ROW_DROP,
                     ID_PL_ROW_TICK, ID_PL_ROW_TO_LIBRARY, ID_PL_ROW_UP)
 from .playlistview import PlaylistPanel
 from .mixer import (Mixer, MixerGroup, describe_device, device_spec,
-                    output_devices, resolve_device)
+                    output_devices, resolve_device, wasapi_default)
 from .slot import Slot, format_duration
 from .speech import Speaker, percent
 
@@ -166,6 +169,8 @@ ID_CUE_SHEET = wx.ID_HIGHEST + 425
 #: Alt+Shift+R for pausing a recording. A compare for this session and
 #: never saved, so a show cannot start bypassed because of yesterday.
 ID_ONAIR_COMPARE = wx.ID_HIGHEST + 428
+#: How quick the sound is on this computer. See speed.py.
+ID_SPEED = wx.ID_HIGHEST + 429
 
 ID_LIVE_TO_AUDIO = wx.ID_HIGHEST + 414
 ID_LIVE_TO_VIDEO = wx.ID_HIGHEST + 415
@@ -1871,6 +1876,9 @@ class DropDeckFrame(wx.Frame):
                          "Find moved files and point the board at them")
         file_menu.Append(ID_SETTINGS, "&Preferences...\tCtrl+P",
                          "Output, sounds, playlist, microphone and speech")
+        file_menu.Append(ID_SPEED, "&Quicker sound...",
+                         "Times every way this computer can play, ASIO "
+                         "drivers included, and lets you choose one")
         file_menu.AppendSeparator()
         file_menu.Append(wx.ID_EXIT, "E&xit\tAlt+F4")
         bar.Append(file_menu, "&File")
@@ -2257,6 +2265,7 @@ class DropDeckFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_send_status, id=ID_SEND_STATUS)
         self.Bind(wx.EVT_MENU, self._on_onair_compare, id=ID_ONAIR_COMPARE)
         self.Bind(wx.EVT_MENU, self._on_routing, id=ID_ROUTING)
+        self.Bind(wx.EVT_MENU, self._on_quicker_sound, id=ID_SPEED)
         self.Bind(wx.EVT_MENU, self.toggle_video_recording,
                   id=ID_VIDEO_RECORD)
         self.Bind(wx.EVT_MENU, self._on_cue_sheet, id=ID_CUE_SHEET)
@@ -7942,6 +7951,9 @@ class DropDeckFrame(wx.Frame):
             monitor_everything=self.mixer.monitor_everything,
             describe=describe_device,
             bank_names=self.board.bank_names)]
+        if self.mixer.is_running and self.mixer.primary.delay:
+            parts.append("A key takes about %d milliseconds to be heard."
+                         % round(self.mixer.primary.delay * 1000))
         if self.sending():
             parts.append(self.send_report())
         elif self.board.send_device_name:
@@ -9459,6 +9471,7 @@ class DropDeckFrame(wx.Frame):
                 if self.board.dirty:
                     self._save_timer.Start(2000, oneShot=True)
                 return
+            then_speed = getattr(dialog, "then_speed", False)
             index, name, hostapi = dialog.chosen_device
             mic_said, mic_trouble = self._apply_mic_settings(dialog)
             if mic_trouble:
@@ -9685,6 +9698,120 @@ class DropDeckFrame(wx.Frame):
         if heard:
             self.announce(". ".join(heard))
         self._update_status()
+
+        if then_speed:
+            wx.CallAfter(self._on_quicker_sound)
+
+    # -------------------------------------------------------- quicker sound --
+    def _why_no_speed_test(self):
+        """What has to stop before the cards can be let go of, or ""."""
+        if self.streaming_or_recording() or self.recording_video():
+            return "You are on air or recording. Try this when you are not"
+        if self.sending():
+            return ("Your show is going to another program. Alt+Shift+O "
+                    "stops that, then try again")
+        if self._mic_open():
+            return "Turn the microphone off first, with Ctrl+M"
+        return ""
+
+    def _on_quicker_sound(self, _event=None):
+        """Test every way into the card and use the one chosen."""
+        why = self._why_no_speed_test()
+        if why:
+            self.announce(why)
+            return
+        now = speed_now(self.mixer)
+        now = now[4:5].upper() + now[5:]
+        # The card the show really plays on, unless that is an ASIO driver:
+        # then Windows' own, because the rows are ways into a Windows card.
+        index = self.mixer.primary.device
+        if index is None or asiohost.is_asio(index):
+            index = wasapi_default("output")
+        self.stop_sources()
+        self.mixer.rest()
+        self._next_mend = float("inf")
+        answer = way = None
+        with_mic = False
+        try:
+            with self._board_held(), SpeedDialog(
+                    self, describe_device(index), index,
+                    Mixer._device_rate(index), now, self.announce) as dialog:
+                wx.CallAfter(dialog.test)
+                try:
+                    answer = dialog.ShowModal()
+                    way, with_mic = dialog.way, dialog.with_mic
+                finally:
+                    dialog.finish()
+        finally:
+            self._window_came_back()
+            self._next_mend = 0.0
+            if asiohost.known != speed.settings()["asio"]:
+                speed.save(asio=dict(asiohost.known))
+            if answer != wx.ID_OK or way is None:
+                self._open_cards_again()
+        if answer == wx.ID_OK and way is not None:
+            self._use_way(way, with_mic)
+
+    def _open_cards_again(self):
+        """Every card, and the sources, after the test or a change of way."""
+        self.mixer.set_bank_devices(self._resolve_bank_devices())
+        self._follow_output_rate()
+        self.warm_cache()
+        self.start_sources(quiet=True)
+        self._update_status()
+        return list(self.mixer.problems) + self.mixer.take_notices()
+
+    def _use_way(self, way, with_mic):
+        """Put one tested way into use, on trial if it could mean silence."""
+        board = self.board
+        fields = ("device_name", "device_hostapi", "mic_device_name",
+                  "mic_device_hostapi")
+        before = speed.settings(), [getattr(board, f) for f in fields]
+        if way.driver:
+            # Quick as well, so that the monitor and the send hold less.
+            speed.save(asio_block=way.block, choice=(
+                speed.QUICK if speed.choice() == speed.ORDINARY
+                else speed.choice()))
+            board.device_name = way.driver
+            board.device_hostapi = asiohost.HOSTAPI
+            if with_mic:
+                board.mic_device_name = way.driver
+                board.mic_device_hostapi = asiohost.HOSTAPI
+        else:
+            own = speed.settings()["own"]
+            if way.key == speed.QUICKEST:
+                own[way.card] = way.step
+            speed.save(choice=way.key, own=own)
+            if board.device_hostapi == asiohost.HOSTAPI:
+                # The rows timed Windows' own card, so that is what a Windows
+                # way means here.
+                board.device_name = board.device_hostapi = None
+        trouble = self._open_cards_again()
+        what = way.name
+        kept = not trouble
+        if kept and (way.driver or way.key == speed.QUICKEST):
+            self.mixer.play_cue()
+            with StillThereDialog(self, what) as dialog:
+                kept = dialog.ShowModal() == wx.ID_OK
+            self._window_came_back()
+        if kept:
+            self._touch()
+            said = ("%s. A key takes about %d milliseconds to be heard"
+                    % (what, round(self.mixer.primary.delay * 1000)))
+            if way.driver and self.mixer.monitor_mixer is not \
+                    self.mixer.primary:
+                said += (". What you hear is still on %s, chosen on the "
+                         "Microphone page, so your own voice comes back at "
+                         "that card's speed"
+                         % describe_device(self.mixer.monitor_mixer.device))
+            self.announce(said)
+            return True
+        speed.save(**before[0])
+        for field, value in zip(fields, before[1]):
+            setattr(board, field, value)
+        self._open_cards_again()
+        self.announce(". ".join(trouble + ["Put back the way it was"]))
+        return False
 
     #: The picture settings that only take effect when a picture STARTS: the
     #: size and the frame rate are fixed on the encoder at connect.
@@ -9914,6 +10041,7 @@ class DropDeckFrame(wx.Frame):
         # then on no pad was ever relabelled again.
         self._watch_program_sources()
         self._sync_priority()
+        self._mend_cards()
         now = {index for index in self.mixer.playing_slots()
                if 0 <= index < C.TOTAL_SLOTS}
         if now == self._playing:
@@ -9922,6 +10050,22 @@ class DropDeckFrame(wx.Frame):
             slot = self.board[index]
             self._button_for(slot).refresh(index in now)
         self._playing = now
+
+    def _mend_cards(self):
+        """A quick card that died is opened again, and that is said."""
+        clock = time.monotonic()
+        if clock < getattr(self, "_next_mend", 0.0):
+            return
+        self._next_mend = clock + 2.0
+        try:
+            for mixer in self.mixer.mend():
+                self.announce(
+                    "Your sound card stopped and has been opened again"
+                    if mixer.stream is not None else
+                    "Your sound card stopped and would not open again. "
+                    "Preferences, Output chooses another", interrupt=False)
+        except Exception:
+            errorlog.record_current()
 
     def _sync_priority(self):
         """Up one step while the show is going out anywhere. See priority.py.
