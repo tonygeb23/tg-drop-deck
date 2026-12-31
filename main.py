@@ -550,6 +550,15 @@ def main():
     if appupdate.FINISH_FLAG in sys.argv:
         import os
         os._exit(finish_update())
+    from dropdeck import asiohost
+    if asiohost.PROBE_FLAG in sys.argv:
+        # This app again, only to load the ASIO drivers and say what they
+        # have, so a driver that hangs or crashes takes this copy and not
+        # the show. A hard exit: a driver may not let go of the process.
+        import os
+        os._exit(asiohost.probe_main(
+            sys.argv[sys.argv.index(asiohost.PROBE_FLAG) + 1],
+            timing=asiohost.TIMING_FLAG in sys.argv))
     if "--selftest" in sys.argv:
         import os
         try:

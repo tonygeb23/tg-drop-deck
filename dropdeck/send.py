@@ -51,6 +51,7 @@ import threading
 import numpy as np
 import sounddevice as sd
 
+from . import asiohost, speed
 from . import constants as C
 from .audiofile import CHANNELS
 from .engine import db_to_gain
@@ -158,8 +159,15 @@ class Send:
         #: Deep on purpose. A send is never on the path between a key and a
         #: sound, so it buys reliability with latency nobody can hear over a
         #: call. See C.OUTPUT_BLOCKSIZE for what a short one cost.
-        self.blocksize = (C.SEND_BLOCKSIZE if blocksize is None
-                          else int(blocksize))
+        #:
+        #: Except that a presenter may be LISTENING to it, on Ctrl+Shift+H,
+        #: and then all of that depth is in their ears. With quick sound
+        #: chosen the card says how big a block is, which through a cable
+        #: lost nothing either (C.OUTPUT_BLOCKSIZE), and the ring below
+        #: starts short.
+        quick = speed.quick()
+        self.blocksize = ((C.OUTPUT_BLOCKSIZE if quick else C.SEND_BLOCKSIZE)
+                          if blocksize is None else int(blocksize))
         self.gain_db = float(gain_db)
         self.last_error = None
         self.stream = None
@@ -177,8 +185,13 @@ class Send:
         #: the same speed, so over a long show the ring drains or fills; a
         #: jitter buffer is what turns that into one inaudible correction
         #: rather than a permanent stutter.
-        self._prime_frames = int(self.samplerate *
-                                 (prime_seconds or C.SEND_PRIME_SECONDS))
+        self._prime_frames = int(self.samplerate * (
+            prime_seconds or (C.QUICK_SEND_PRIME_SECONDS if quick
+                              else C.SEND_PRIME_SECONDS)))
+        #: The most it may grow to. See _callback.
+        self._most_prime = (int(self.samplerate * C.SEND_PRIME_SECONDS)
+                            if quick and not prime_seconds
+                            else self._prime_frames)
         self._primed = False
 
         #: What to say when asked how it is doing.
@@ -196,6 +209,8 @@ class Send:
         try:
             if device is None:
                 info = sd.query_devices(kind="output")
+            elif asiohost.is_asio(device):
+                return asiohost.rate_for(asiohost.parts(device)[0])
             else:
                 info = sd.query_devices(device)
             return int(info["default_samplerate"])
@@ -211,6 +226,11 @@ class Send:
         self.rebuffers = 0
         self.bus.reset()
         try:
+            if asiohost.is_asio(self.device):
+                self.stream, _why = speed.output(
+                    self.device, self.samplerate, self._callback, CHANNELS)
+                self.last_error = None
+                return True
             self.stream = sd.OutputStream(
                 device=self.device,
                 samplerate=self.samplerate,
@@ -285,6 +305,11 @@ class Send:
                 self.starved += 1
                 self.rebuffers += 1
                 self._primed = False
+                # It started short, for whoever is listening, and that was
+                # too short here. Half as much again each time, no further
+                # than it always used to be.
+                self._prime_frames = min(self._most_prime,
+                                         self._prime_frames * 3 // 2)
                 outdata.fill(0.0)
                 return
             block = self.bus.read(frames)

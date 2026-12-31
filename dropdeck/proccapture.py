@@ -52,17 +52,14 @@ import numpy as np
 from . import constants as C
 from . import priority
 from .micinput import CHANNELS, _Ring
+from .wincom import (GUID, HRESULT, LPVOID, WAVEFORMATEX, _call, _release,
+                     kernel32, ole32)
 
-ole32 = ctypes.WinDLL("ole32.dll")
-kernel32 = ctypes.WinDLL("kernel32.dll")
 user32 = ctypes.WinDLL("user32.dll")
 try:
     mmdevapi = ctypes.WinDLL("mmdevapi.dll")
 except OSError:                                     # pragma: no cover
     mmdevapi = None
-
-LPVOID = ctypes.c_void_p
-HRESULT = ctypes.c_long
 
 #: The device that is not a device. Naming it is what turns an ordinary
 #: activation into a process capture.
@@ -78,26 +75,8 @@ INCLUDE_PROCESS_TREE = 0
 EXCLUDE_PROCESS_TREE = 1
 
 
-class GUID(ctypes.Structure):
-    _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort),
-                ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
-
-    def __init__(self, text=None):
-        super().__init__()
-        if text:
-            ole32.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(self))
-
-
 IID_IAudioClient = GUID("{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}")
 IID_IAudioCaptureClient = GUID("{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
-
-
-class WAVEFORMATEX(ctypes.Structure):
-    _fields_ = [("wFormatTag", wintypes.WORD), ("nChannels", wintypes.WORD),
-                ("nSamplesPerSec", wintypes.DWORD),
-                ("nAvgBytesPerSec", wintypes.DWORD),
-                ("nBlockAlign", wintypes.WORD),
-                ("wBitsPerSample", wintypes.WORD), ("cbSize", wintypes.WORD)]
 
 
 class PROCESS_LOOPBACK_PARAMS(ctypes.Structure):
@@ -129,27 +108,6 @@ class _HandlerVTable(ctypes.Structure):
 
 class _Handler(ctypes.Structure):
     _fields_ = [("lpVtbl", ctypes.POINTER(_HandlerVTable))]
-
-
-def _call(pointer, slot, restype, argtypes, *args):
-    """Call one slot of a COM object's vtable, by index.
-
-    There is no type library for any of this, so the methods are reached by
-    their position. The numbers are in the interface definitions in
-    audioclient.h and they never change: an interface that reordered its
-    vtable would break every program that had ever used it.
-    """
-    vtable = ctypes.cast(pointer, ctypes.POINTER(LPVOID))[0]
-    entry = ctypes.cast(vtable, ctypes.POINTER(LPVOID))[slot]
-    return ctypes.WINFUNCTYPE(restype, LPVOID, *argtypes)(entry)(pointer, *args)
-
-
-def _release(pointer):
-    if pointer:
-        try:
-            _call(pointer, 2, ctypes.c_ulong, [])
-        except Exception:
-            pass
 
 
 def supported():

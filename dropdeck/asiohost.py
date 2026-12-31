@@ -39,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import numpy as np
 
@@ -108,7 +109,7 @@ def parts(index):
 #: What each driver was found to have when it was last loaded: name to
 #: {"in": n, "out": n}. Filled by a probe or an opening, and kept with this
 #: computer's own settings so a list can show the pairs without loading
-#: anything. See speed.known_drivers.
+#: anything. See speed.save.
 known = {}
 
 
@@ -147,6 +148,13 @@ def describe(index, way="out"):
 
 # ------------------------------------------------------------- the library --
 _library = None
+#: Why no driver may be loaded at all, or "". Set by speed.py when the last
+#: run never came back from one, so a driver that takes the app down at the
+#: start does it once and not at every start.
+refusal = ""
+#: Called with True before a driver is loaded or opened and False after. See
+#: speed._guard.
+guard = None
 _library_lock = threading.Lock()
 
 
@@ -160,15 +168,21 @@ def library():
     """
     global _library
     with _library_lock:
+        if refusal:
+            raise AsioError(refusal)
         if _library is not None:
             return _library
         spec = importlib.util.find_spec("sounddevice")
         module = importlib.util.module_from_spec(spec)
         before = os.environ.get("SD_ENABLE_ASIO")
         os.environ["SD_ENABLE_ASIO"] = "1"
+        if guard is not None:
+            guard(True)
         try:
             spec.loader.exec_module(module)
         finally:
+            if guard is not None:
+                guard(False)
             if before is None:
                 os.environ.pop("SD_ENABLE_ASIO", None)
             else:
@@ -179,13 +193,27 @@ def library():
         return module
 
 
-def _find(sd, driver):
-    """The library's own index for a driver, or None."""
+def _find(sd, driver, again=True):
+    """The library's own index for a driver, or None.
+
+    The drivers are asked once, when the library loads, so an interface
+    switched on since is not there. With nothing open they are asked again.
+    """
     for at, api in enumerate(sd.query_hostapis()):
         if api["name"] == HOSTAPI:
             for index in api["devices"]:
                 if sd.query_devices(index)["name"] == driver:
                     return index
+    if again and _hub is None:
+        if guard is not None:
+            guard(True)
+        try:
+            sd._terminate()
+            sd._initialize()
+        finally:
+            if guard is not None:
+                guard(False)
+        return _find(sd, driver, again=False)
     return None
 
 
@@ -205,63 +233,120 @@ def look(sd=None):
 
 
 PROBE_FLAG = "--asio-probe"
+TIMING_FLAG = "--asio-timing"
 
 
-def probe(timeout=25.0):
+def probe(timing=False, timeout=30.0):
     """`look`, in a process of its own. (drivers found, "") or ({}, why).
 
     A driver that hangs or crashes takes that process with it and not the
-    show. Blocks for as long as the drivers take, so call it off the
-    window's thread.
+    show. With ``timing`` each driver is also opened at a few sizes and
+    timed. What was learnt before a driver went wrong is kept, because the
+    answer is written after every step. Blocks for as long as the drivers
+    take, so call it off the window's thread.
     """
     folder = tempfile.mkdtemp(prefix="dropdeck-asio-")
     answer = os.path.join(folder, "found.json")
+    why = ""
     try:
         if getattr(sys, "frozen", False):
-            command = [sys.executable, PROBE_FLAG, answer]
+            command = [sys.executable]
         else:
             root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            command = [sys.executable, os.path.join(root, "main.py"),
-                       PROBE_FLAG, answer]
-        done = subprocess.run(command, timeout=timeout,
-                              creationflags=0x08000000,
-                              stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL)
-        with open(answer, encoding="utf-8") as handle:
-            found = json.load(handle)
-        if done.returncode or "error" in found:
-            return {}, found.get("error") or "the drivers did not answer"
-        known.update(found["drivers"])
-        return found["drivers"], ""
-    except subprocess.TimeoutExpired:
-        return {}, "a driver never answered"
-    except Exception:
-        return {}, "a driver stopped the check"
-    finally:
+            command = [sys.executable, os.path.join(root, "main.py")]
+        command += [PROBE_FLAG, answer] + ([TIMING_FLAG] if timing else [])
         try:
-            if os.path.exists(answer):
-                os.remove(answer)
+            done = subprocess.run(command, timeout=timeout,
+                                  creationflags=0x08000000,
+                                  stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+            if done.returncode:
+                why = "a driver stopped the check"
+        except subprocess.TimeoutExpired:
+            why = "a driver never answered"
+        found = {}
+        if os.path.exists(answer):
+            with open(answer, encoding="utf-8") as handle:
+                found = json.load(handle)
+        drivers_found = found.get("drivers") or {}
+        known.update({name: {"in": has["in"], "out": has["out"]}
+                      for name, has in drivers_found.items()})
+        return drivers_found, why or found.get("error") or ""
+    except Exception:
+        return {}, why or "the drivers could not be asked"
+    finally:
+        for name in (answer, answer + ".tmp"):
+            try:
+                os.remove(name)
+            except OSError:
+                pass
+        try:
             os.rmdir(folder)
         except OSError:
             pass
 
 
-def probe_main(answer):
+def probe_main(answer, timing=False):
     """The other end of `probe`. Returns an exit code."""
+    found = {}
+
+    def write():
+        with open(answer + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(found, handle)
+        os.replace(answer + ".tmp", answer)
+
     try:
-        found = {"drivers": look()}
+        found["drivers"] = look()
+        write()
+        if timing:
+            for driver, has in found["drivers"].items():
+                has["timed"] = []
+                for size in TIMED_BLOCKS:
+                    try:
+                        has["timed"].append(_time(driver, has, size))
+                    except Exception as exc:
+                        has["error"] = str(exc)
+                    write()
     except Exception as exc:
-        found = {"error": str(exc)}
-    with open(answer, "w", encoding="utf-8") as handle:
-        json.dump(found, handle)
+        found["error"] = str(exc)
+        write()
     return 0
 
 
+#: The sizes a driver is timed at. Its own first, in case it takes no other.
+TIMED_BLOCKS = (None, 128, 64)
+
+
+def _time(driver, has, size, seconds=0.8):
+    """One driver at one size, playing silence. A dict for `probe`."""
+    global block
+    block = size
+    seen = []
+
+    def silent(_outdata, frames, _when, _status):
+        seen.append((time.perf_counter(), frames))
+
+    index = index_for(driver)
+    port = Port(index, "out" if has["out"] else "in", rate_for(driver),
+                silent)
+    port.start()
+    try:
+        time.sleep(seconds)
+        held = port.hub
+        frames = held.last_frames
+        spent = seen[-1][0] - seen[0][0] if len(seen) > 2 else 0.0
+        asked = sum(count for _when, count in seen[1:])
+        pace = asked / spent / held.samplerate if spent else 0.0
+        return {"block": size, "frames": frames, "rate": held.samplerate,
+                "out": held.latency("out") if has["out"] else 0.0,
+                "in": held.latency("in") if has["in"] else 0.0,
+                "clean": bool(0.93 < pace < 1.07 and held.missed <= 1)}
+    finally:
+        port.close()
+
+
 # ------------------------------------------------------------------- hub ----
-#: Set by speed.py: where to note that ASIO is being opened, so a crash in a
-#: driver is known about at the next start. Called with True, then False.
-guard = None
 #: Frames a block, or None for the driver's own. Set by speed.py.
 block = 128
 

@@ -17,6 +17,7 @@ import numpy as np
 import sounddevice as sd
 import soxr
 
+from . import asiohost, fastaudio, priority, speed
 from . import constants as C
 from .engine import (CHANNELS, MemoryVoice, StreamVoice, cue_tone, db_to_gain,
                      load_audio, probe)
@@ -117,8 +118,15 @@ def output_devices():
             "channels": dev["max_output_channels"],
             "samplerate": int(dev["default_samplerate"]),
         })
-    preferred = {"Windows WASAPI": 0, "Windows DirectSound": 1, "MME": 2}
-    found.sort(key=lambda d: (preferred.get(d["hostapi"], 3), d["name"].lower()))
+    speed.settings()             # which pairs each ASIO driver has
+    found += asiohost.devices("out")
+    preferred = {"Windows WASAPI": 0, asiohost.HOSTAPI: 1,
+                 "Windows DirectSound": 2, "MME": 3}
+    # By index last, so an ASIO driver's pairs stay in the order of its
+    # sockets: "outputs 11 and 12" sorts ahead of "3 and 4" by name.
+    found.sort(key=lambda d: (preferred.get(d["hostapi"], 4),
+                              d["index"] if asiohost.is_asio(d["index"])
+                              else 0, d["name"].lower()))
     return found
 
 
@@ -130,6 +138,8 @@ def describe_device(device):
             return f"{info['name']} (system default)"
         except Exception:
             return "system default"
+    if asiohost.is_asio(device):
+        return asiohost.describe(device, "out")
     try:
         info = sd.query_devices(device)
         api = sd.query_hostapis(info["hostapi"])["name"]
@@ -310,6 +320,9 @@ class Mixer:
         #: "System default" that WASAPI would not open, so it is on MME, the
         #: slow way. Said once, by the group. See wasapi_default.
         self.default_by_mme = False
+        #: Quick was asked for and this card is going the ordinary way after
+        #: all. Why, said once by the group. See speed.py.
+        self.why_not_quick = ""
 
         # With no bus supplied a mixer gets a private one, so a lone Mixer
         # behaves exactly as it always did and every existing test still
@@ -429,6 +442,8 @@ class Mixer:
     @staticmethod
     def _device_rate(device):
         try:
+            if asiohost.is_asio(device):
+                return asiohost.rate_for(asiohost.parts(device)[0])
             if device is None:
                 # The rate of the card as WASAPI has it, which is the only
                 # rate shared mode will open at. MME takes any rate, so the
@@ -455,11 +470,24 @@ class Mixer:
         self.blocks = 0
         self.worst_gap = 0.0
         self.default_by_mme = False
+        self.why_not_quick = ""
         tries = [self.device]
         if self.device is None:
             fast = wasapi_default("output")
             if fast is not None:
                 tries = [fast, None]
+        # The quick ways first, when they are chosen. Nothing at all happens
+        # here on Ordinary, which is what everybody has until they say.
+        try:
+            stream, self.why_not_quick = speed.output(
+                tries[0], self.samplerate, self._callback, CHANNELS)
+        except Exception as exc:          # an ASIO card, with no other way in
+            self.last_error = str(exc)
+            return False
+        if stream is not None:
+            self.stream = stream
+            self.last_error = None
+            return True
         error = "no sound card"
         for index in tries:
             stream = None
@@ -493,6 +521,31 @@ class Mixer:
     def is_running(self):
         """Is audio actually coming out of this mixer."""
         return self.stream is not None
+
+    @property
+    def quick(self):
+        """Is this card open one of the quick ways. See speed.py."""
+        return speed.is_quick_stream(self.stream)
+
+    @property
+    def delay(self):
+        """About how long a key takes to be a sound here, in seconds."""
+        if self.stream is None:
+            return 0.0
+        return speed.delay_of(self.stream, self.last_frames, self.samplerate)
+
+    def mend(self):
+        """Open a quick stream that has died again, by whatever way works.
+
+        A card taken away or given new settings by Windows ends a stream, and
+        a card that could be opened again at once stayed silent until
+        somebody opened Preferences. True when something was done.
+        """
+        stream = self.stream
+        if stream is None or not self.quick or stream.active:
+            return False
+        self.start()
+        return True
 
     def stop_stream(self):
         if self.stream is not None:
@@ -960,6 +1013,11 @@ class Mixer:
         if feed.available() < frames:
             self._monitor_primed = False
             self.monitor_gaps += 1
+            # Only ever short with quick sound chosen, and then a gap means
+            # it was too short for this machine.
+            self._monitor_prime = min(
+                int(self.samplerate * C.MONITOR_PRIME_SECONDS),
+                self._monitor_prime + self.samplerate // 200)
             return 0.0
         return feed.read(frames)
 
@@ -1029,7 +1087,8 @@ class Mixer:
             gap = now - previous
             if gap > self.worst_gap:
                 self.worst_gap = gap
-            if gap > (frames / float(self.samplerate)) * C.LATE_BLOCK_FACTOR:
+            if gap > max((frames / float(self.samplerate))
+                         * C.LATE_BLOCK_FACTOR, C.LATE_BLOCK_LEAST_SECONDS):
                 self.late_blocks += 1
         outdata[:] = self.render(frames)
 
@@ -1045,6 +1104,15 @@ class Mixer:
             return False, self.last_error or "not running"
         if self.underruns:
             return False, "%d dropouts reported by the sound card" % self.underruns
+        if isinstance(self.stream, fastaudio.FastOutput):
+            # This one counts the times the card found nothing waiting, which
+            # is the fault itself. A late wake with something in hand is not.
+            dry = self.stream.missed
+            if self.blocks and dry / float(self.blocks) \
+                    > C.LATE_BLOCK_WARN_SHARE:
+                return False, ("it ran dry %d times. Ordinary, in Quicker "
+                               "sound, keeps more in hand" % dry)
+            return True, "keeping up"
         if self.late_blocks and self.late_share > C.LATE_BLOCK_WARN_SHARE:
             return False, ("%d of %d blocks arrived late, worst gap %d "
                            "milliseconds" % (self.late_blocks, self.blocks,
@@ -1139,6 +1207,7 @@ class MixerGroup:
         #: about the build that has just happened. See take_notices.
         self._notices = []
         self._said_mme = False
+        self._said_slow = set()
         self._build()
 
     # ------------------------------------------------------------- plumbing --
@@ -1197,6 +1266,11 @@ class MixerGroup:
                     # to bank 1's card, which may be a cable.
                     self._monitor_fell_back = True
                 where = describe_device(device)
+                if asiohost.is_asio(device) and mixer.last_error:
+                    # Off, unplugged or held by another program: the driver's
+                    # own answer is the useful half.
+                    self._notices.append(
+                        mixer.last_error[0].upper() + mixer.last_error[1:])
                 if was_monitor and was_bank:
                     self.problems.append(
                         "%s could not be opened, so those sounds and what you "
@@ -1231,7 +1305,37 @@ class MixerGroup:
                 "way, so it is going the older, slower way, which puts about "
                 "a fifth of a second between a key and its sound. Choosing "
                 "the card by name in Preferences, Output may avoid that")
+        for mixer in self._mixers.values():
+            why = mixer.why_not_quick
+            said = (describe_device(mixer.device), why)
+            if why and said not in self._said_slow:
+                self._said_slow.add(said)
+                self._notices.append(
+                    "%s is not at the speed you chose: %s"
+                    % (said[0], why))
         self._wire_monitor()
+        self._short_waits()
+
+    def _short_waits(self):
+        """The shorter waits, on or off with the cards. See priority.py."""
+        priority.for_quick_sound(
+            any(mixer.quick for mixer in self._mixers.values()))
+
+    def mend(self):
+        """Any quick card that has died, opened again. See Mixer.mend."""
+        done = [mixer for mixer in self._mixers.values() if mixer.mend()]
+        if done:
+            self._short_waits()
+        return done
+
+    def rest(self):
+        """Let go of every card, for something that has to have them. The
+        mixers keep everything but the cards; `set_bank_devices` opens
+        them again."""
+        self.stop_all(at_once=True)
+        for mixer in self._mixers.values():
+            mixer.stop_stream()
+        priority.for_quick_sound(False)
 
     def take_notices(self):
         """What is worth saying once, handed over once. Sentences, or none."""
@@ -1270,6 +1374,9 @@ class MixerGroup:
         bus = AirBus(monitor.samplerate, seconds=C.MONITOR_RING_SECONDS)
         self._monitor_bus = bus
         monitor.monitor_feed = bus
+        if speed.quick():
+            monitor._monitor_prime = int(
+                monitor.samplerate * C.QUICK_MONITOR_PRIME_SECONDS)
         for mixer in others:
             mixer.monitor_tap = bus
 
@@ -1372,6 +1479,7 @@ class MixerGroup:
         for mixer in self._mixers.values():
             mixer.close()
         self._mixers = {}
+        priority.for_quick_sound(False)
 
     # ------------------------------------------------------------ transport --
     def play(self, slot_index, path, **kwargs):

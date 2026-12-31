@@ -34,12 +34,18 @@ sound to do:
   callback here. The program captures run on threads of our own, so they
   ask for themselves.
 
-Neither can raise. A Windows that refuses either is a show that runs exactly
+* **With Quick or Quickest sound chosen** (speed.py) the same timer is held
+  for as long as the cards are open, and Python is told to hand its lock over
+  after half a millisecond rather than five. A card that wants audio every
+  three milliseconds cannot wait five for the lock.
+
+None of it can raise. A Windows that refuses either is a show that runs exactly
 as it did before.
 """
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 
 NORMAL_PRIORITY_CLASS = 0x00000020
@@ -50,6 +56,12 @@ _raised = False
 _disabled = False
 _live = False
 _timer = False
+_quick = False
+_usual_switch = None
+
+#: How long Python lets one thread hold the lock while another waits, with
+#: quick sound chosen. The usual is 5 ms.
+QUICK_SWITCH_SECONDS = 0.0005
 
 
 def _kernel32():
@@ -97,7 +109,7 @@ def for_live_show(live):
         live = bool(live)
         if live != _live:
             _live = live
-            _fine_timer(live)
+            _fine_timer(_live or _quick)
         if live and not _raised:
             # Only from normal. Somebody who started this at high, or at
             # below normal to keep it out of a game's way, chose that.
@@ -110,6 +122,24 @@ def for_live_show(live):
                 _set_class(NORMAL_PRIORITY_CLASS)
             _raised = False
         return _raised
+
+
+def for_quick_sound(on):
+    """Short waits while a card is open the quick way. Paired, like the
+    rest: off puts both back where they were."""
+    global _quick, _usual_switch
+    with _lock:
+        on = bool(on) and not _disabled
+        if on == _quick:
+            return
+        _quick = on
+        _fine_timer(_live or _quick)
+        if on:
+            _usual_switch = sys.getswitchinterval()
+            sys.setswitchinterval(min(_usual_switch, QUICK_SWITCH_SECONDS))
+        elif _usual_switch is not None:
+            sys.setswitchinterval(_usual_switch)
+            _usual_switch = None
 
 
 def _fine_timer(on):
@@ -173,5 +203,6 @@ def disable_for_tests():
     """Turn both off, so a check can measure the show without them."""
     global _disabled
     for_live_show(False)
+    for_quick_sound(False)
     with _lock:
         _disabled = True

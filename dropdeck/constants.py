@@ -440,6 +440,10 @@ OUTPUT_BLOCKSIZE = 0
 #: hiccup. It is counted so that "is this output actually keeping up" is a
 #: question the app can answer instead of guess.
 LATE_BLOCK_FACTOR = 1.8
+#: And never less than this, or a card asking every millisecond and a half
+#: calls every ordinary wobble of Windows' scheduler late. No ordinary card
+#: asks more often than every ten.
+LATE_BLOCK_LEAST_SECONDS = 0.004
 
 #: And how many of them, as a share of all blocks, before it is worth saying
 #: anything. One in two hundred is a machine having a moment. One in fifty is
@@ -1411,6 +1415,15 @@ MONITOR_RING_SECONDS = 1.0
 #: not hearing it at all. Nothing on the ordinary path pays it: with one card,
 #: or with the banks on the monitor's own card, no bus exists.
 MONITOR_PRIME_SECONDS = 0.04
+
+#: The same waits with Quick or Quickest chosen (speed.py), where the point is
+#: to hear yourself and the show sooner. The two that prime start short and
+#: grow a step every time they run dry, up to the ordinary figure, so a
+#: machine that cannot hold the short one settles where it can.
+QUICK_MONITOR_PRIME_SECONDS = 0.015
+QUICK_SEND_PRIME_SECONDS = 0.06
+QUICK_RING_MARGIN_SECONDS = 0.002
+QUICK_RING_SLACK_HIGH_SECONDS = 0.003
 
 #: The microphone, the sources and the confidence feed arrive at the MAIN
 #: output's rate, and a monitor card may run at another. They are converted

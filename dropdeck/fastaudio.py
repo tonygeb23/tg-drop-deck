@@ -18,7 +18,7 @@ quicker ways in and it takes neither well:
 * **All to itself** (exclusive mode). Three to five milliseconds on nearly any
   card, and nothing else on the computer can use that card while it is open.
   **The screen reader included**, so nothing here ever chooses it: see
-  `routing.exclusive_danger` and the Output page.
+  `speed.may_own`.
 
 Both are the same shape: an event the card sets when it wants audio, a thread
 that answers it in the Pro Audio class (priority.audio_thread), and one block
@@ -42,8 +42,8 @@ from ctypes import POINTER, byref
 import numpy as np
 
 from . import priority
-from .proccapture import (GUID, HRESULT, LPVOID, WAVEFORMATEX, _call,
-                          _release, kernel32, ole32)
+from .wincom import (GUID, HRESULT, LPVOID, WAVEFORMATEX, _call, _release,
+                     kernel32, ole32)
 
 CLSID_MMDeviceEnumerator = GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
 IID_IMMDeviceEnumerator = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
@@ -60,6 +60,8 @@ LOOPBACK = 0x00020000
 BUFFER_SILENT = 0x2
 BUFFER_GAP = 0x1
 NOT_ALIGNED = 0x88890019
+#: Another program already holds this card at a step of its own.
+STEP_TAKEN = 0x88890028
 DEVICE_ACTIVE = 1
 
 #: What Windows' refusals mean, in words. Anything else is shown as its code.
@@ -74,7 +76,6 @@ REASONS = {
     0x88890020: "the card does not offer a step that small",
 }
 
-wintypes_event = wintypes.HANDLE
 kernel32.CreateEventW.restype = wintypes.HANDLE
 kernel32.CreateEventW.argtypes = [LPVOID, wintypes.BOOL, wintypes.BOOL,
                                   wintypes.LPCWSTR]
@@ -331,7 +332,7 @@ class _FastStream:
         self.stop()
 
     # -------------------------------------------------------------- opening --
-    def _open_shared(self, client):
+    def _open_shared(self, device, client):
         wave = _mix_format(client)
         try:
             mix = ctypes.cast(wave, POINTER(WAVEFORMATEX))[0]
@@ -349,10 +350,25 @@ class _FastStream:
             if self.wanted_step:
                 step = max(least, min(most, int(self.wanted_step)))
                 step = min(most, -(-step // grain) * grain)
-            _check(_call(client, 20, HRESULT,
-                         [wintypes.DWORD, ctypes.c_uint32, LPVOID, LPVOID],
-                         EVENTCALLBACK, step, wave, None),
-                   "open with a small step")
+            for _attempt in range(2):
+                hr = _call(client, 20, HRESULT,
+                           [wintypes.DWORD, ctypes.c_uint32, LPVOID, LPVOID],
+                           EVENTCALLBACK, step, wave, None)
+                if (hr & 0xFFFFFFFF) != STEP_TAKEN:
+                    break
+                # Everybody on a shared card goes at one step, and somebody
+                # was here first. Theirs, then, whatever it is. The client is
+                # spent by the refusal.
+                now, step_now = LPVOID(), ctypes.c_uint32()
+                _check(_call(client, 19, HRESULT,
+                             [POINTER(LPVOID), POINTER(ctypes.c_uint32)],
+                             byref(now), byref(step_now)),
+                       "say what step it is on")
+                ole32.CoTaskMemFree(now)
+                step = step_now.value
+                _release(client)
+                client = self._client = _activate(device, IID_IAudioClient3)
+            _check(hr, "open with a small step")
             self.step = step
         finally:
             ole32.CoTaskMemFree(wave)
@@ -430,7 +446,7 @@ class _FastStream:
                     self._client = self._open_exclusive(device, self._client)
                 else:
                     self._client = _activate(device, IID_IAudioClient3)
-                    self._open_shared(self._client)
+                    self._open_shared(device, self._client)
                 client = self._client
                 size = ctypes.c_uint32()
                 _check(_call(client, 4, HRESULT, [POINTER(ctypes.c_uint32)],

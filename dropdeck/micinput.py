@@ -32,6 +32,7 @@ import numpy as np
 import sounddevice as sd
 import soxr
 
+from . import asiohost, speed
 from . import constants as C
 from .engine import CHANNELS, db_to_gain
 from .mixer import all_devices, host_api_names, wasapi_default
@@ -83,8 +84,13 @@ def input_devices():
             "channels": dev["max_input_channels"],
             "samplerate": int(dev["default_samplerate"]),
         })
-    preferred = {"Windows WASAPI": 0, "Windows DirectSound": 1, "MME": 2}
-    found.sort(key=lambda d: (preferred.get(d["hostapi"], 3), d["name"].lower()))
+    speed.settings()             # which pairs each ASIO driver has
+    found += asiohost.devices("in")
+    preferred = {"Windows WASAPI": 0, asiohost.HOSTAPI: 1,
+                 "Windows DirectSound": 2, "MME": 3}
+    found.sort(key=lambda d: (preferred.get(d["hostapi"], 4),
+                              d["index"] if asiohost.is_asio(d["index"])
+                              else 0, d["name"].lower()))
     return found
 
 
@@ -95,6 +101,8 @@ def describe_input(device):
             return "%s (system default)" % sd.query_devices(kind="input")["name"]
         except Exception:
             return "system default"
+    if asiohost.is_asio(device):
+        return asiohost.describe(device, "in")
     try:
         info = sd.query_devices(device)
         return "%s (%s)" % (info["name"],
@@ -147,7 +155,12 @@ def alternatives(device):
 
     For the system default it is each host API's own default input, since
     PortAudio's default is only ever MME's.
+
+    ASIO has none. The driver does not say which of Windows' microphones its
+    inputs are, and a guess is a different microphone.
     """
+    if asiohost.is_asio(device):
+        return []
     try:
         hostapis = sd.query_hostapis()
     except Exception:
@@ -221,6 +234,8 @@ def default_input_name():
 
 def host_api_of(device):
     """The host API a device index belongs to, for saying how it opened."""
+    if asiohost.is_asio(device):
+        return asiohost.HOSTAPI
     try:
         info = sd.query_devices(device, kind="input") if device is None \
             else sd.query_devices(device)
@@ -232,6 +247,8 @@ def host_api_of(device):
 def input_rate(device):
     """The rate a microphone actually wants, or a sane guess."""
     try:
+        if asiohost.is_asio(device):
+            return asiohost.rate_for(asiohost.parts(device)[0])
         if device is None:
             info = sd.query_devices(kind="input")
         else:
@@ -272,6 +289,12 @@ class _Ring:
     pure 100 Hz tone it is a dip of about a decibel for five milliseconds.
     An adaptive resampler would hide even that, at the cost of a filter
     running in every callback for a correction that is this rare.
+
+    **And none of that when both ends are the same callback.** An ASIO driver
+    hands over the microphone's block and asks for the output's in one pass
+    (asiohost.Hub), so what was just written is exactly what is wanted now:
+    nothing is held back, no two clocks can disagree, and there is nothing to
+    correct. `_in_step` is that case.
     """
 
     def __init__(self, frames=None, rate=None, margin=None):
@@ -287,6 +310,10 @@ class _Ring:
         self.rate = int(rate or C.DEFAULT_SAMPLERATE)
         self.write_at = 0
         self.available = 0
+        #: How far over the margin the fill may sit before some is dropped.
+        self.slack_high_seconds = float(C.RING_SLACK_HIGH_SECONDS)
+        #: Which ASIO stream's callback wrote last, or None. See _in_step.
+        self._written_by = None
         #: Corrections made, for a report and for the tests.
         self.drops = 0
         self.inserts = 0
@@ -301,6 +328,7 @@ class _Ring:
     def _restart(self):
         self.primed = False
         self._fresh = False
+        self._written_by = None
         self._largest_write = 0
         #: Added to the margin by every hole, a write at a time, up to two.
         #: A read that is an exact multiple of the write locks the two in
@@ -325,6 +353,7 @@ class _Ring:
         self._restart()
 
     def write(self, block):
+        self._written_by = asiohost.clock_token()
         room = len(self.buf)
         count = min(len(block), room)
         if count > self._largest_write:
@@ -361,6 +390,9 @@ class _Ring:
         out = np.zeros((frames, CHANNELS), dtype=np.float32)
         if frames <= 0:
             return out
+        if (self._written_by is not None
+                and self._written_by is asiohost.clock_token()):
+            return self._in_step(frames, out)
         margin = self._frames(self.margin_seconds) + self._extra
         splice = min(self._frames(C.RING_SPLICE_SECONDS), frames // 2)
         if not self.primed:
@@ -416,6 +448,27 @@ class _Ring:
             out[:fade] *= np.linspace(0.0, 1.0, fade,
                                       dtype=np.float32)[:, None]
             self._fresh = False
+        return out
+
+    def _in_step(self, frames, out):
+        """A read in the same pass as the write. See the class note.
+
+        More than one block here is what gathered before this reader began,
+        and it is dropped once rather than kept as a delay for the session.
+        """
+        spare = self.available - frames
+        joining = not self.primed or spare > 0
+        if spare > 0:
+            self.available = frames
+        have = min(frames, self.available)
+        if have:
+            out[:have] = self._take(have)
+        self.primed = True
+        if joining and have:
+            fade = min(have, self._frames(C.RING_SPLICE_SECONDS))
+            out[:fade] *= np.linspace(0.0, 1.0, fade,
+                                      dtype=np.float32)[:, None]
+        self._reads += frames
         return out
 
     def _rescued(self, frames, splice, margin):
@@ -477,7 +530,7 @@ class _Ring:
         # The lowest the window went is what a drop is measured against: the
         # fill at the moment of the drop may be a whole write above it.
         self._low = low
-        if low > margin + self._frames(C.RING_SLACK_HIGH_SECONDS):
+        if low > margin + self._frames(self.slack_high_seconds):
             self._fix = low - margin
         elif low < self._frames(C.RING_SLACK_LOW_SECONDS) + self._extra:
             self._fix = -(margin - low)
@@ -506,7 +559,7 @@ class _Ring:
                        self._low - margin // 2)
         else:
             most = min(want + search, len(self.buf) - self.available - splice,
-                       margin + self._frames(C.RING_SLACK_HIGH_SECONDS)
+                       margin + self._frames(self.slack_high_seconds)
                        - self._low)
         if most < least:
             least = most = min(want, most)
@@ -737,6 +790,8 @@ class MicInput:
     def _channel_counts(self, index=_ASKED):
         """How many channels to ask the device for, best first."""
         device = self.device if index is _ASKED else index
+        if asiohost.is_asio(device):
+            return [2]            # a pair, or the odd one on the end of it
         try:
             info = sd.query_devices(device)
             most = int(info.get("max_input_channels", 1))
@@ -753,8 +808,9 @@ class MicInput:
         stream = None
         before = (self.samplerate, self.channels_open)
         device = self.device if index is _ASKED else index
-        try:
-            stream = sd.InputStream(
+
+        def ordinary():
+            return sd.InputStream(
                 device=device,
                 samplerate=rate,
                 channels=channels,
@@ -763,6 +819,14 @@ class MicInput:
                 latency="low",
                 callback=self._callback,
             )
+
+        try:
+            # A quicker way in when one is chosen (speed.py). None, and the
+            # ordinary one below, for everybody else.
+            stream = speed.input(device, rate, channels, self._callback)
+            quicker = stream is not None and not asiohost.is_asio(device)
+            if stream is None:
+                stream = ordinary()
             # The rate and the resampler are settled BEFORE the stream starts,
             # so its first callback already resamples from the right rate.
             # And all of it is inside the guard, which matters: this used to
@@ -787,8 +851,16 @@ class MicInput:
                 self._side_weights = (0.5, 0.5)
                 self._side_for = device
             self._opened = device
-            stream.start()
+            try:
+                stream.start()
+            except Exception:
+                if not quicker:
+                    raise
+                stream.close()
+                stream = ordinary()
+                stream.start()
             self.stream = stream
+            self._keep_less(speed.is_quick_stream(stream))
             self._publish(True)
         except Exception as exc:  # no microphone, in use, rate or shape refused
             failures.append("%d Hz, %d channel: %s" % (rate, channels, exc))
@@ -804,6 +876,17 @@ class MicInput:
         self.last_error = None
         self.openings += 1
         return True
+
+    def _keep_less(self, quick):
+        """How much the monitor's ring keeps in hand. Only the monitor's:
+        what goes on the air is in nobody's ears yet."""
+        ring = self._monitor
+        with self._lock:
+            ring.margin_seconds = (C.QUICK_RING_MARGIN_SECONDS if quick
+                                   else C.RING_MARGIN_SECONDS)
+            ring.slack_high_seconds = (
+                C.QUICK_RING_SLACK_HIGH_SECONDS if quick
+                else C.RING_SLACK_HIGH_SECONDS)
 
     def _open_any_shape(self, failures, index=_ASKED):
         """Every channel count and rate, on whatever self.device is."""
