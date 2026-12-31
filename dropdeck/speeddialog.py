@@ -42,7 +42,8 @@ class SpeedDialog(wx.Dialog):
         outer.Add(wx.StaticText(self, label="&Ways to play"), 0,
                   wx.LEFT | wx.RIGHT, 10)
         self.list = wx.ListBox(self, choices=["Testing, please wait"],
-                               size=(560, 170), style=wx.LB_SINGLE)
+                               size=(560, 170),
+                               style=wx.LB_SINGLE | wx.LB_HSCROLL)
         self.list.SetName("Ways to play")
         self.list.SetSelection(0)
         outer.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
@@ -121,6 +122,8 @@ class SpeedDialog(wx.Dialog):
                 ways = speed.try_windows(self.index, self.samplerate,
                                          stop=self._stop)
             if not self._stop.is_set():
+                if asiohost.drivers():
+                    wx.CallAfter(self._asking)
                 more, why = speed.try_asio(stop=self._stop)
                 ways += more
         except Exception as exc:
@@ -129,6 +132,10 @@ class SpeedDialog(wx.Dialog):
             wx.CallAfter(self._done, ways, why)
         except Exception:
             pass                       # the app is going
+
+    def _asking(self):
+        if self and self.testing and not self._stop.is_set():
+            self.say("Now your ASIO drivers")
 
     def _done(self, ways, why):
         if not self or self._stop.is_set():
