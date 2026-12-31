@@ -46,6 +46,11 @@ MANIFEST_NAME = "drop-deck-app.json"
 # What the release adds, shown in the update prompt. Keep it to a couple of
 # lines: it is read aloud as part of a dialog.
 NOTES = {
+    "4.1.0": ("Hear yourself sooner. File, Quicker sound times every way this "
+              "computer can play and lands on the quickest one that was clean. "
+              "It supports ASIO drivers too, and that part has not been tried on "
+              "a real audio interface yet, so please tell me how it goes. "
+              "Nothing changes until you choose it."),
     "4.0.3": ("This version is digitally signed, so Windows can check that it came "
               "from me and that nobody has changed it. The name on the signature "
               "is Anthony Gebhard. Nothing else is different."),

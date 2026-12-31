@@ -114,8 +114,8 @@ check("the shipped version accepts it",
 # 4.0.3 is built, 15 December 2026, the first signed one: installer 86.6 MB
 # and zip 117.3 MB, and the FROZEN build's selftest reports 4.0.3 with the
 # update channel live, the same one private desktop problem, screen capture.
-# 4.1.0 is built, 31 December 2026, as a release candidate and nothing more:
-# not published, and wanting Tony's NVDA pass and a real ASIO interface. Installer
+# 4.1.0 is built, 31 December 2026, and released the same day:
+# ASIO on a real interface was never tried and is asked for in the notes. Installer
 # 86.7 MB and zip 117.4 MB, and the FROZEN build's selftest reports 4.1.0 with
 # the update channel live and an ASIO driver answering.
 newest_build = "4.1.0"

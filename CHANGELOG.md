@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.1.0 for Windows, not released yet
+## 4.1.0 for Windows, 31 December 2026
 
 ### Quicker sound
 
@@ -25,6 +25,14 @@
   somebody does not change how their sound card works.
 - Where is everything going, Ctrl+Shift+W, says about how long a key takes to
   be heard.
+
+### Tell me how it goes
+
+- **ASIO has not been tried on a real audio interface yet.** None was
+  connected here when this was built. If you have one, please try it and tell
+  me what it says and how it sounds: which interface, which line you landed
+  on, how many milliseconds, and any crackle. **Help, Submit feedback** reaches
+  me, or write to info@tonygebhard.me.
 
 ### Fixed
 
