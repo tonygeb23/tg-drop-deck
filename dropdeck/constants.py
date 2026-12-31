@@ -881,7 +881,7 @@ WHERE YOUR AUDIO GOES
 HEARING IT SOONER
   File, Quicker sound times every way this computer can play and puts you on
   the quickest one that was clean. Enter uses it. That is the whole job.
-  Ordinary is what everybody starts on, about 22 milliseconds and more.
+  Ordinary is what everybody starts on, about 40 milliseconds.
   Quick shares the card with everything else, your screen reader included.
   It also holds back less of your own voice, of a second card, and of what
   Ctrl+Shift+H plays you.
@@ -1444,6 +1444,9 @@ MONITOR_PRIME_SECONDS = 0.04
 QUICK_MONITOR_PRIME_SECONDS = 0.015
 QUICK_SEND_PRIME_SECONDS = 0.06
 QUICK_RING_MARGIN_SECONDS = 0.002
+#: The step Windows' shared mixer holds, on every card here. See
+#: speed.delay_of.
+WINDOWS_MIXER_SECONDS = 0.010
 QUICK_RING_SLACK_HIGH_SECONDS = 0.003
 
 #: The microphone, the sources and the confidence feed arrive at the MAIN

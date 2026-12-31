@@ -258,13 +258,18 @@ def delay_of(stream, frames, samplerate):
     """Seconds from a key to its sound, near enough to say "about".
 
     What waits behind the callback, and half a block, because a key lands
-    somewhere in the middle of one.
+    somewhere in the middle of one. PortAudio leaves out the ten
+    milliseconds Windows' own mixer holds and our streams count it, so it is
+    added here, or Ordinary reads as the quicker of the two. Measured on
+    Tony's Realtek from the press to the card: 48 ms ordinary, 42 quick.
+    What the card's own hardware adds is in neither.
     """
     try:
         said = stream.latency
         if isinstance(said, (tuple, list)):
             said = said[-1]
-        return float(said) + frames / 2.0 / float(samplerate)
+        mixed = 0.0 if is_quick_stream(stream) else C.WINDOWS_MIXER_SECONDS
+        return float(said) + mixed + frames / 2.0 / float(samplerate)
     except Exception:
         return 0.0
 

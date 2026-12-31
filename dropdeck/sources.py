@@ -83,6 +83,7 @@ class Source:
                                   else "mix")
             # A plain average, always. See MicInput.pick_louder.
             self.input.pick_louder = False
+            self.input.own_voice = False
         self.last_error = None
         #: For a program source: not before this moment is the program looked
         #: for again, and whether it was capturing when last looked at. See

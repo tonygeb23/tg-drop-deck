@@ -658,6 +658,11 @@ class MicInput:
         #: intro, and jumping 6 dB there would be wrong. A source chooses
         #: its side in the Sources window instead.
         self.pick_louder = True
+        #: Whether this is the presenter's own voice, which is the one thing
+        #: they hear late. A source turns it off, and keeps the fuller
+        #: resampling and the ordinary amount in hand whatever is chosen in
+        #: Quicker sound.
+        self.own_voice = True
         self._side = None
         self._side_env = None
         self._side_floor = None
@@ -860,7 +865,8 @@ class MicInput:
                 stream = ordinary()
                 stream.start()
             self.stream = stream
-            self._keep_less(speed.is_quick_stream(stream))
+            self._keep_less(self.own_voice
+                            and speed.is_quick_stream(stream))
             self._publish(True)
         except Exception as exc:  # no microphone, in use, rate or shape refused
             failures.append("%d Hz, %d channel: %s" % (rate, channels, exc))
@@ -1022,9 +1028,17 @@ class MicInput:
         # the two differ.
         with self._lock:
             if self.samplerate != self.output_rate:
+                # The usual quality hands audio over in lumps of 19 ms,
+                # however small the pieces it is fed, and the ring then holds
+                # a lump more as well. Measured 31 December 2026: 28 ms of
+                # somebody's own voice arriving late was this. LQ comes out
+                # as evenly as it goes in, flat to 16 kHz and 3.5 dB down at
+                # 18, with nothing added above -110 dB.
                 self._resampler = soxr.ResampleStream(
                     self.samplerate, self.output_rate, CHANNELS,
-                    dtype="float32")
+                    dtype="float32",
+                    quality=("LQ" if self.own_voice and speed.quick()
+                             else "HQ"))
             else:
                 self._resampler = None
         chain = self.chain
